@@ -30,7 +30,7 @@ App 不联网、不上传、不写 Health Connect，只在手机上写这两个�
 - 一台 Android 手机。Android 8.0 及以上可安装 HealthBridge；Health Connect 在 Android 13 及以下需要单独安装 App，Android 14 及以上系统内置。
 - OPPO 手表已和手机上的 OPPO 健康配对，OPPO 健康已开启向 Health Connect 写入（在 OPPO 健康的设置或第三方数据里找 Health Connect 同步）。
 - 安装 HealthBridge APK（包名 `com.fabian.healthbridge`）。
-- 给 HealthBridge 授予：Health Connect 只读权限（睡眠、步数、心率、静息心率、活动消耗、运动、体重、体脂、后台读取）和「所有文件访问」权限。
+- 给 HealthBridge 授予：Health Connect 只读权限（睡眠、步数、心率、静息心率、活动消耗、总消耗、运动、体重、体脂、后台读取，共 10 项）和「所有文件访问」权限。
 - 关闭系统对 HealthBridge 的省电限制，允许自启动，否则定时导出会被系统杀掉。
 - Today 能读手机文件（第一次读手机文件时按提示授权）。
 
@@ -42,7 +42,7 @@ App 不联网、不上传、不写 Health Connect，只在手机上写这两个�
    - 应用信息 → 省电策略 → 无限制；
    - 允许自启动；
    - 关闭「后台运行管理」对该 App 的限制。
-4. 点「立即导出」。第一次会请求「所有文件访问」权限，允许后会自动回填 Health Connect 里的历史数据（按天生成 CSV），通常几秒完成。
+4. 点「立即导出」。第一次会请求「所有文件访问」权限，允许后会自动回填最近 30 天内的历史数据（按天生成 CSV；更早的数据受 Health Connect 读取窗口限制，导不出），通常几秒完成。
 5. 用文件管理器确认 `<导出目录>/` 下有 `health-YYYY-MM-DD.csv` 和 `latest.json`。
 
 ## 设置每天两次导出
@@ -70,7 +70,8 @@ App 不联网、不上传、不写 Health Connect，只在手机上写这两个�
 
 - **Health Connect 里看不到 HealthBridge**：确认 App 已安装并点过授权；Android 13 及以下确认 Health Connect App 已安装。
 - **导出的数据是空的**：先看 OPPO 健康是否在往 Health Connect 写数据。Health Connect 里能看到数据，HealthBridge 才能导出。
-- **历史日没有步数、体重、体脂、活动消耗**：这是导出格式决定的。步数和活动消耗只写在 `latest.json`，而 `latest.json` 只对应最后一次导出日；历史 CSV 里只有睡眠、逐样本心率、静息心率、训练，体重和体脂有记录时才有行。缺就是没有记录，不是丢数据。
+- **历史日没有步数、体重、体脂、活动消耗**：这是导出格式决定的。步数和活动消耗只写在 `latest.json`，而 `latest.json` 只对应最后一次导出日；历史 CSV 里有睡眠、逐样本心率、静息心率、训练，0.2.0 起还有每天一行总消耗 `total_calories`，体重和体脂有记录时才有行。缺就是没有记录，不是丢数据。
+- **更早的日期没有 CSV，或只有一行 `total_calories`**：Health Connect 默认只允许读最近 30 天；0.2.0 以前还可能留下 `total_calories,1564.5` 的兜底占位文件，那不是真实数据，可以直接删掉。
 - **当天文件一直不更新**：检查省电策略、自启动、后台运行限制；必要时打开 App 点「立即导出」。手机重启后任务通常会自动恢复。
 - **睡眠只有十几分钟或超过 12 小时**：多为手表误判（未摘表、只记录到片段、含白天补睡）。skill 会保留原值并标注，不当作真实睡眠用于趋势。
 

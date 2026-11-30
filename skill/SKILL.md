@@ -3,7 +3,7 @@ name: healthbridge-health-import
 title: HealthBridge 健康数据导入
 summary: 读取手机 <导出目录>/ 的按天 CSV 与 latest.json，按固定口径合并睡眠段、计算心率低/均/高与静息心率、标注手表误判和缺失指标，每个日期写成一条 health/healthbridge-daily-YYYY-MM-DD.md；导出时间（默认 08:30、22:45）由 App 配置，不在 skill 内写死。
 description: 当需要导入或读取 HealthBridge / OPPO 健康导出的健康数据、生成手机健康日小结、补写 healthbridge-daily 记录时使用。触发词：HealthBridge、health-YYYY-MM-DD.csv、latest.json、OPPO 健康导出、健康数据导入、healthbridge-daily。
-version: 1.0.0
+version: 1.1.0
 ---
 
 # HealthBridge 健康数据导入
@@ -32,7 +32,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - 表头固定：`date,time,metric,value,unit,source`。
 
 | 列 | 含义 |
-| --- | --- |
+| -------- | ------------------------------------------------------------------------------------------------------ |
 | `date` | 记录归属日 `YYYY-MM-DD` |
 | `time` | 本地时刻 `HH:mm:ss`；当日累计类字段固定 `00:00:00` |
 | `metric` | 指标名，见下表 |
@@ -43,7 +43,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 `metric` 取值：
 
 | metric | value 含义 | unit | time 列 | 说明 |
-| --- | --- | --- | --- | --- |
+| ------------------------- | --------------------------------------- | ------ | ---------- | ----------------------------------------------------- |
 | `sleep_start` | 睡眠段开始 `HH:mm:ss` | 空 | 入睡时刻 | 与同 recordId 的 `sleep_end`、`sleep_duration` 是一段 |
 | `sleep_end` | 睡眠段结束 `HH:mm:ss` | 空 | 醒来时刻 | `date` 是醒来日 |
 | `sleep_duration` | 该段时长（整数分钟） | `min` | 入睡时刻 | 与起止时间差超过 5 分钟时以时间差为准并注明 |
@@ -53,17 +53,18 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 | `exercise_duration` | 该次训练时长（整数分钟） | `min` | 开始时刻 | |
 | `exercise_avg_heart_rate` | 该次训练平均心率 | `bpm` | 开始时刻 | 可能没有 |
 | `exercise_calories` | 该次训练消耗 | `kcal` | 开始时刻 | 可能没有 |
+| `total_calories` | 当日总消耗（含基础代谢） | `kcal` | `00:00:00` | 每天一行，取自 HC 聚合 |
 | `weight` | 体重 | `kg` | `00:00:00` | 当天最后一条 |
 | `body_fat` | 体脂率 | `%` | `00:00:00` | 当天最后一条 |
 
-关键点：**CSV 里没有 `steps_total`、`heart_rate_min/avg/max`、`active_calories_total`**。步数和活动消耗只写在 `latest.json`；心率低/均/高要从逐样本 `heart_rate` 行现算。
+关键点：**CSV 里没有 `steps_total`、`heart_rate_min/avg/max`、`active_calories_total`**（总消耗 `total_calories` 有，每天一行）。步数和活动消耗只写在 `latest.json`；心率低/均/高要从逐样本 `heart_rate` 行现算。总消耗是 HC 聚合值，可能比健康软件首页显示的小（差额是 App 读不到的部分），不要当运动消耗。
 
 ### 2.2 latest.json
 
 与 CSV 同目录，只描述**最后一次导出那天**，每次导出整体重写。
 
 | 字段 | 含义 |
-| --- | --- |
+| ------------------ | --------------------------------------------------------------------------- |
 | `schemaVersion` | 固定 `1` |
 | `generatedAt` | 导出时刻，ISO 8601 带 `+08:00` |
 | `date` | 数据归属日 `YYYY-MM-DD` |
@@ -75,6 +76,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 | `heartRate` | `null` 或 `{min,avg,max}` |
 | `restingHeartRate` | 静息心率，或 `null` |
 | `activeCalories` | 当日活动消耗（千卡），或 `null` |
+| `totalCalories` | 当日总消耗（千卡，含基础代谢），或 `null` |
 | `exercises` | 数组，元素含 `type`、`start`、`durationMinutes`、`avgHeartRate`、`calories` |
 | `weightKg` | 体重（kg），或 `null` |
 | `bodyFatPercent` | 体脂率（%），或 `null` |
@@ -84,17 +86,24 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 ### 2.3 哪个文件有什么
 
 | 指标 | 每日 CSV | latest.json |
-| --- | --- | --- |
+| ------------ | -------------- | ------------------ |
 | 睡眠段 | 有 | 有（当天聚合） |
 | 逐样本心率 | 有 | 无 |
 | 心率低/均/高 | 无，需现算 | 有 |
 | 静息心率 | 有（若有记录） | 有（若有记录） |
 | 步数 | 无 | 有（仅最后导出日） |
 | 活动消耗 | 无 | 有（仅最后导出日） |
+| 总消耗 | 有（有原始记录的日子） | 有（当天聚合） |
 | 训练 | 有 | 有 |
 | 体重 / 体脂 | 有（若有记录） | 有（若有记录） |
 
 不要拿 `latest.json` 的步数、活动消耗去补历史日；它只对应它自己的 `date`。
+
+### 2.4 30 天读取窗口
+
+- Health Connect 默认只让 App 读最近 30 天的数据；更早的日期没有 CSV 是平台限制，不是导出失败。
+- 0.2.0 以前的版本可能在更早日期留下只有一行 `total_calories,1564.5` 的 CSV，那是兜底占位值，不是当天真实消耗；0.2.0 起不再生成，看到就忽略或删掉。
+- 想留更长的历史，只能持续导出、把文件存着；卸载重装 App 会让 30 天窗口从当天重新算。
 
 ## 三、时区与日期归属
 
@@ -149,12 +158,13 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 ## 六、缺失值的写法
 
 | 指标 | 数据来源 | 没有时怎么写 |
-| --- | --- | --- |
+| ----------- | --------------------------------------- | ------------------------------------------------------- |
 | 睡眠 | CSV `sleep_*` | `睡眠：无记录` |
 | 心率 | CSV `heart_rate` 或 latest.json | `心率：无记录` |
 | 静息心率 | CSV `resting_heart_rate` 或 latest.json | `静息心率无记录` |
 | 步数 | 仅 latest.json，且仅最后导出日 | 当天：`无记录`；历史日：`该 CSV 未含步数指标，无值` |
 | 活动消耗 | 仅 latest.json，且仅最后导出日 | 当天：`无记录`；历史日：`该 CSV 未含活动消耗指标，无值` |
+| 总消耗 | CSV `total_calories` 或 latest.json | `无记录` |
 | 体重 / 体脂 | CSV `weight` / `body_fat` | `无记录` |
 | 运动 | CSV `exercise_type` | `无运动记录` |
 
@@ -163,7 +173,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - 缺失就写“无值/无记录”，**不要填 0、不要插值、不要抄邻近日期**。
 - 缺失项统一收进“缺失”一行，用中文指标名列出；不要只写 `null`。
 - `latest.json.missing` 是 App 侧的权威缺失清单；与 CSV 现算结果冲突时，以能直接读到的原始记录为准，并在口径里说明差异。
-- 历史 CSV 通常只有 `heart_rate`、`sleep_*`、`resting_heart_rate`、`exercise_*` 四类；没有步数、体重、体脂、活动消耗属于格式限制，不是丢数据。
+- 历史 CSV 通常只有 `heart_rate`、`sleep_*`、`resting_heart_rate`、`exercise_*` 和 `total_calories` 几类；没有步数、体重、体脂、活动消耗属于格式限制，不是丢数据。旧版本导出的历史文件可能没有 `total_calories`，以文件里有没有这一行为准。
 
 ## 七、写成日记录
 
@@ -178,6 +188,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - 睡眠：23:30 入睡，07:15 醒，共 7 小时 45 分。
 - 心率：最低 50、平均 65、最高 120，静息 55。
 - 步数：6000 步（截至 07:05）。
+- 总消耗：1145 千卡（含基础代谢）。
 - 缺失：体重、体脂、活动消耗、运动类型均无值。
 - 口径：这是截至 07:05 的导出数据，之后的记录未包含；单日只能看状态，判趋势要等全天数据或多日回填。
 ```
@@ -190,6 +201,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - **睡眠**：按第四节；有补充段或碎片时接在句末。
 - **心率**：`最低 X、平均 Y、最高 Z，静息 R`；静息缺失写 `静息心率无记录`；整项缺失写 `心率：无记录`。
 - **步数**：`N 步（截至 HH:mm）`；历史日写 `该 CSV 未含步数指标，无值`。
+- **总消耗**（有才写）：`总消耗 N 千卡（含基础代谢）`；取 CSV 的 `total_calories`，当天也可用 `latest.json.totalCalories`。它与运动消耗是两回事，不要相加或相减。
 - **运动**（有才写）：`跑步 38 分钟，平均心率 142，消耗 386 千卡（07:10）`；多项用顿号分隔。
 - **体重 / 体脂**（有才写）：`68.4 kg，18.2%`；只有一项就只写一项。
 - **缺失**：把当天所有无值项用中文列出，末尾加“均无值”；没有缺失就写 `缺失：无`。
