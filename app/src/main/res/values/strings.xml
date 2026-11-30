@@ -45,5 +45,5 @@
     <string name="hide_recents_on">已开启：多任务列表里看不到本应用，从桌面图标重新进入</string>
     <string name="hide_recents_off">已关闭：多任务列表恢复正常</string>
 
-    <string name="health_app_tip">如果数据不全，请确认手机上的健康软件（如 OPPO 健康、小米运动健康）已在 Health Connect 里开启数据授权。</string>
+    <string name="health_app_tip">如果数据不全，请确认手机上的健康软件（如手机自带的健康应用）已在 Health Connect 里开启数据授权。</string>
 </resources>

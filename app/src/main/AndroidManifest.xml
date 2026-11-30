@@ -12,7 +12,7 @@
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
 
-    <!-- 追加：OPPO 健康只写「消耗的卡路里总数」（TotalCaloriesBurned），不写活动消耗 -->
+    <!-- 追加：部分健康软件只写「消耗的卡路里总数」（TotalCaloriesBurned），不写活动消耗 -->
     <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED" />
 
     <!-- 追加：距离、速度、血氧（HC 的「活动」「生命体征」里有，规格 3.2 未列） -->
@@ -20,13 +20,13 @@
     <uses-permission android:name="android.permission.health.READ_SPEED" />
     <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
 
-    <!-- F 已批（②）：后台 WorkManager 读取 Health Connect 必需，仍是只读 -->
+    <!-- 后台 WorkManager 读取 Health Connect 必需，仍是只读 -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 
     <!-- 追加：读 30 天以前的全部历史（Android 14+ 的「其他访问权限」，需用户单独授权） -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
 
-    <!-- F 已批（① 方案 A）：直接写 /sdcard/Download/TodayHealth/ 并做原子 rename -->
+    <!-- 直接写 /sdcard/Documents/HealthBridge/ 并做原子 rename -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />

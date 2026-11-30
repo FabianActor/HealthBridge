@@ -76,7 +76,7 @@ object ExportStore {
         prefs(context).edit().putInt(KEY_SCHEMA, version).apply()
     }
 
-    /** 默认 08:30 与 22:45（需求方要求），用户可在界面上改。 */
+    /** 默认 08:30 与 22:45，用户可在界面上改。 */
     val DEFAULT_MORNING: LocalTime = LocalTime.of(8, 30)
     val DEFAULT_EVENING: LocalTime = LocalTime.of(22, 45)
 

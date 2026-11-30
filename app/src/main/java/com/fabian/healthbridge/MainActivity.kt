@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
         ExportScheduler.ensurePeriodic(this)
 
         grantButton.setOnClickListener {
-            // 本机 HC 虽把「读取历史数据」报为可用，但授权页没有入口、请求也会被丢弃，
+            // 部分厂商的 HC 虽把「读取历史数据」报为可用，但授权页没有入口、请求也会被丢弃，
             // 所以只请求常规的数据类型权限；历史权限仍保留在 Manifest 里，供未来的 HC 版本使用。
             requestPermissions.launch(HealthPermissions.REQUIRED)
         }

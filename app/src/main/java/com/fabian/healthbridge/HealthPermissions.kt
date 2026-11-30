@@ -15,7 +15,7 @@ import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 
 /**
- * 本 App 需要的全部只读权限：3.2 的 8 条 + 后台读取（需求方追加）。
+ * 本 App 需要的全部只读权限：3.2 的 8 条 + 追加的只读项。
  * ALL 用于授权请求；DATA 用于判定“数据能不能读”，后台那条是否可申请要等手机实测。
  */
 object HealthPermissions {

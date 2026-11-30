@@ -65,6 +65,8 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 | `health.READ_TOTAL_CALORIES_BURNED` | 只读补充 | 部分健康软件只写「消耗的卡路里总数」，不写活动消耗记录；不加这条当日总消耗会一直为空 |
 | `health.READ_DISTANCE`、`READ_SPEED`、`READ_OXYGEN_SATURATION` | 只读补充 | Health Connect 里可见、但常规字段表未列的三类；仍是只读 |
 | `health.READ_HEALTH_DATA_IN_BACKGROUND` | 只读补充 | 后台 WorkManager 周期任务读取 Health Connect 必需；仍是只读 |
+| `health.READ_TOTAL_CALORIES_BURNED` | 只读补充 | 部分健康软件只写「消耗的卡路里总数」而不写活动消耗，加这条才读得到消耗 |
+| `health.READ_HEALTH_DATA_HISTORY` | 只读补充 | 用于读 30 天以前的全部历史；部分厂商的 HC 不提供单独授权入口，Manifest 声明保留 |
 | `MANAGE_EXTERNAL_STORAGE` | 原子写需求 | 为在公共目录下直接写临时文件并原子 rename；用 MediaStore 无法原子覆盖 |
 | `WAKE_LOCK`、`ACCESS_NETWORK_STATE`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE` | WorkManager 库自带 | 非本项目主动申请；其中 `RECEIVE_BOOT_COMPLETED` 承担重启后恢复，`ACCESS_NETWORK_STATE`/`FOREGROUND_SERVICE` 目前未使用 |
 | `com.fabian.healthbridge.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AGP 自动生成 | targetSdk 33+ 的自定义权限，非系统权限 |
@@ -91,6 +93,8 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 - **定时任务开关**：主界面「定时任务：开/关（点击切换）」。关掉时 `ExportScheduler.cancelAll` 取消两条周期任务，`ExportStore` 落 `scheduleEnabled=false`，Worker 入口也会再判一次；立即导出不受影响。开发版（`IS_DEV=true`）默认关，方便和正式版共用一个输出目录时手动控制谁在跑。
 - **回填**：`HealthExporter.export` 首次跑从 2018 起逐年探测 HC 最早有步数的那天，再按月读取全部历史，每天一份 CSV；实测回填 30 多天，约 3 秒。受 HC 的 30 天读取窗口限制，能导出的最早日期取决于首次授权时间，更早的日期不会有原始记录。
 - **增量**：之后每次从 `lastSyncToken` 减 1 天开始读，找出有记录的日期，整日重读重建；今天无论有没有数据都写一份。
+- **步数与消耗的聚合口径**：步数、`activeCalories`、`totalCalories` 优先用 `HealthConnectClient.aggregate` 的当日聚合值（`StepsRecord.COUNT_TOTAL`、`ACTIVE_CALORIES_TOTAL`、`TotalCaloriesBurnedRecord.ENERGY_TOTAL`），没有聚合结果时才退回逐条求和。同一时段可能同时存在多条重叠记录，逐条求和会重复计。
+- **30 天读取窗口**：HC 默认只允许读最近 30 天的原始记录；更早的日期 `readRecords` 返回空，`aggregate` 也可能只给一个固定的兜底值（实测不同日期返回同一个数）。因此 `buildDay` 要求当天至少有一条原始记录，只有聚合值、没有记录的日子不生成 CSV，避免写出假文件。有记录的日子，即使聚合值偶然是兜底值也不使用。
 - **`latest.json`**：字段与顺序固定为 `schemaVersion`、`generatedAt`、`date`、`lastSyncToken`、`recordCount`、`missing`、`sleep`、`steps`、`distanceMeters`、`speedAvgMps`、`oxygenSaturation`、`heartRate`、`restingHeartRate`、`activeCalories`、`totalCalories`、`exercises`、`weightKg`、`bodyFatPercent`，由 `LatestJson` 手写拼接（不依赖 `org.json`，保证 JVM 单测可跑、字节稳定）。缺失项置 `null` 并写进 `missing`，元素用 metric 名（如 `steps_total`、`distance_total`、`oxygen_saturation`）。`sleep` 无数据整体为 `null`，有数据时 `{"totalMinutes":…,"sessions":[…]}`，会话内 `stages` 按类型汇总分钟数；`oxygenSaturation` 为 `{"min","avg","max"}`；运动项含 `distanceMeters`、`avgSpeedMps`。`latest.json` 同样走 tmp→fsync→rename。
 - **幂等**：同一天重导两次，CSV 与 `latest.json` 除 `generatedAt` 外逐字节一致（`lastSyncToken` 取数据时间，不取导出时刻）。
 
@@ -118,7 +122,7 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 
 ## 7. 验证记录（示例数据）
 
-设备：Xiaomi（Android 17 / API 37，HyperOS 4.0）。
+设备：Android 15（API 36）真机。
 
 | 项 | 结果 |
 | --- | --- |
@@ -140,6 +144,8 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 | v8 修正 | 运动平均速度按秒计算（m/s），不再出现 2000+ m/s 的错值；`latest.json` 睡眠分期汇总后约 1 KB |
 | 增量 | 第二次导出只写有变化的日期；`md5sum` 对比其余 CSV 不变，仅 `latest.json` 因 `generatedAt` 变化 |
 | 去重 | 回填区间个别日期曾出现重复行；按 `metadata.id` + 内容去重后复检 `no dupes` |
+| 总消耗 | `latest.json` 的 `totalCalories` 与 CSV 的 `total_calories` 行一致（11-30 为 1143 kcal） |
+| 30 天边界 | 10-29 及以后有心率/睡眠；更早日期 `readRecords` 为空、`aggregate` 只返回固定兜底值，已跳过不写文件 |
 | 首启引导 | 首次启动弹出，三条 MIUI 设置 + 「知道了」，点后 `first_run_guide_done=true` |
 | 最近任务隐藏 | 开：多任务列表里本应用卡片消失；关：卡片立即回来；`dumpsys activity recents` 的 `mHiddenTasks` 同步变化 |
 | 隐私说明 | `am start -a android.intent.action.VIEW_PERMISSION_USAGE -c android.intent.category.HEALTH_PERMISSIONS` 能拉起说明弹框 |
