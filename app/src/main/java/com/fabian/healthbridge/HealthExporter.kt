@@ -33,6 +33,8 @@ data class DayData(
     val sleep: List<SleepSession>,
     /** 无步数记录时为 null（5.8 置 null 并进 missing）。 */
     val stepsTotal: Long?,
+    /** 当天步数按写入来源拆分（来源 -> 步数）；用于核对 HC 的跨来源聚合。 */
+    val stepsBySource: Map<String, Long> = emptyMap(),
     val heartRate: List<HeartRatePoint>,
     val restingHeartRate: Long?,
     val restingHeartRateAt: Instant? = null,
@@ -74,7 +76,24 @@ data class SleepSession(
     val end: Instant,
     val source: String,
     val stages: List<SleepStageItem> = emptyList(),
-)
+) {
+    /** 在床总分钟数（含清醒段）。 */
+    val inBedMinutes: Long
+        get() = ChronoUnit.MINUTES.between(start, end)
+
+    /** 实际睡着分钟数：深睡 + 浅睡 + REM（部分设备只给通用 sleeping）。 */
+    val asleepMinutes: Long
+        get() = stages.filter { it.typeName in ASLEEP_STAGE_NAMES }
+            .sumOf { ChronoUnit.MINUTES.between(it.start, it.end) }
+
+    /** 清醒分钟数 = 在床 − 睡着；含分期未覆盖的空档。 */
+    val awakeMinutes: Long
+        get() = inBedMinutes - asleepMinutes
+
+    companion object {
+        private val ASLEEP_STAGE_NAMES = setOf("deep", "light", "rem", "sleeping")
+    }
+}
 
 data class HeartRatePoint(val at: Instant, val bpm: Long, val source: String)
 
@@ -89,6 +108,8 @@ data class ExerciseItem(
     val distanceMeters: Double? = null,
     /** 这次运动的平均速度（米/秒），由距离/时长算出；算不出时 null。 */
     val avgSpeedMps: Double? = null,
+    /** 运动记录自带的标题（如 OPPO 的「健走」）；HC 类型码为 other 时靠它区分。 */
+    val title: String? = null,
 )
 
 data class ExportOutcome(
@@ -109,7 +130,7 @@ data class ExportOutcome(
  *   没有记录的日子不建空文件（今天除外）。
  * - 之后：从上一次 lastSyncToken 往前多看一天找受影响的日期，逐日整日重读重建，
  *   这样迟到同步的数据能补进对应日期，且整天重写天然按记录 ID 去重。
- * - 归日口径（口径 ③）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
+ * - 归日口径（F 已批 ③）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
  */
 class HealthExporter(private val context: Context) {
 
@@ -392,6 +413,10 @@ class HealthExporter(private val context: Context) {
             .filter { inWindow(it.endTime) }
             .distinctBy { listOf(it.startTime, it.endTime, it.count, it.metadata.dataOrigin.packageName) }
         val stepsTotal = agg?.steps ?: stepRecords.takeIf { it.isNotEmpty() }?.sumOf { it.count }
+        val stepsBySource = stepRecords
+            .groupBy { it.metadata.dataOrigin.packageName }
+            .mapValues { (_, records) -> records.sumOf { it.count } }
+            .toSortedMap()
 
         val hr = b.heart
             .distinctBy { it.metadata.id }
@@ -490,6 +515,7 @@ class HealthExporter(private val context: Context) {
                 source = rec.metadata.dataOrigin.packageName,
                 distanceMeters = exDistance,
                 avgSpeedMps = exDistance?.takeIf { exSeconds > 0 }?.div(exSeconds),
+                title = rec.title?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
 
@@ -529,6 +555,7 @@ class HealthExporter(private val context: Context) {
             date = date,
             sleep = sleep,
             stepsTotal = stepsTotal,
+            stepsBySource = stepsBySource,
             heartRate = hr,
             restingHeartRate = restingRecord?.beatsPerMinute,
             restingHeartRateAt = restingRecord?.time,
@@ -628,7 +655,7 @@ class HealthExporter(private val context: Context) {
         for (session in day.sleep) {
             val wake = local(session.end)
             val date = wake.toLocalDate().toString()
-            val minutes = ChronoUnit.MINUTES.between(session.start, session.end)
+            val minutes = session.asleepMinutes
             csv.row(date, local(session.start).format(timeFmt), "sleep_start", local(session.start).format(timeFmt), "", session.source)
             csv.row(date, wake.format(timeFmt), "sleep_end", wake.format(timeFmt), "", session.source)
             csv.row(date, local(session.start).format(timeFmt), "sleep_duration", minutes.toString(), "min", session.source)
@@ -667,6 +694,7 @@ class HealthExporter(private val context: Context) {
             val date = end.toLocalDate().toString()
             val minutes = ChronoUnit.MINUTES.between(ex.start, ex.end)
             csv.row(date, local(ex.start).format(timeFmt), "exercise_type", ex.typeName, "", ex.source)
+            ex.title?.let { csv.row(date, local(ex.start).format(timeFmt), "exercise_title", it, "", ex.source) }
             csv.row(date, local(ex.start).format(timeFmt), "exercise_duration", minutes.toString(), "min", ex.source)
             ex.avgHeartRate?.let {
                 csv.row(date, local(ex.start).format(timeFmt), "exercise_avg_heart_rate", it.toString(), "bpm", ex.source)
@@ -691,6 +719,9 @@ class HealthExporter(private val context: Context) {
         day.stepsTotal?.let { steps ->
             // 当日累计类统一 00:00:00（10.5）；规格 5.6 的 steps_total
             csv.row(day.date.toString(), "00:00:00", "steps_total", steps.toString(), "count", "")
+        }
+        for ((source, count) in day.stepsBySource) {
+            csv.row(day.date.toString(), "00:00:00", "steps_source", count.toString(), "count", source)
         }
         day.totalCalories?.let { kcal ->
             // 当日累计类统一 00:00:00（10.5）；OPPO 只给总消耗

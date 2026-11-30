@@ -36,13 +36,18 @@ internal object LatestJson {
             field(sb, "sleep", "null", last = false)
         } else {
             sb.append("  \"sleep\": {\n")
-            val totalMinutes = day.sleep.sumOf { ChronoUnit.MINUTES.between(it.start, it.end) }
+            val totalMinutes = day.sleep.sumOf { it.asleepMinutes }
             sb.append("    \"totalMinutes\": ").append(totalMinutes).append(",\n")
+            sb.append("    \"inBedMinutes\": ").append(day.sleep.sumOf { it.inBedMinutes }).append(",\n")
+            sb.append("    \"awakeMinutes\": ").append(day.sleep.sumOf { it.awakeMinutes }).append(",\n")
             sb.append("    \"sessions\": [")
             day.sleep.forEachIndexed { index, session ->
                 if (index > 0) sb.append(", ")
                 sb.append("{\"start\": ").append(quote(TS.format(session.start.atZone(zone))))
                     .append(", \"end\": ").append(quote(TS.format(session.end.atZone(zone))))
+                    .append(", \"inBedMinutes\": ").append(session.inBedMinutes)
+                    .append(", \"asleepMinutes\": ").append(session.asleepMinutes)
+                    .append(", \"awakeMinutes\": ").append(session.awakeMinutes)
                     .append(", \"stages\": {")
                 val stageMinutes = linkedMapOf<String, Long>()
                 for (stage in session.stages) {
@@ -63,6 +68,14 @@ internal object LatestJson {
         }
 
         field(sb, "steps", day.stepsTotal?.toString() ?: "null", last = false)
+        if (day.stepsBySource.isNotEmpty()) {
+            sb.append("  \"stepsBySource\": {")
+            day.stepsBySource.entries.forEachIndexed { index, entry ->
+                if (index > 0) sb.append(", ")
+                sb.append(quote(entry.key)).append(": ").append(entry.value)
+            }
+            sb.append("},\n")
+        }
         field(sb, "distanceMeters", day.distanceMeters?.let(::num1) ?: "null", last = false)
         field(sb, "speedAvgMps", day.speedAvgMps?.let(::num2) ?: "null", last = false)
 
@@ -97,7 +110,8 @@ internal object LatestJson {
             day.exercises.forEachIndexed { index, ex ->
                 val minutes = ChronoUnit.MINUTES.between(ex.start, ex.end)
                 sb.append("    {\"type\": ").append(quote(ex.typeName))
-                    .append(", \"start\": ").append(quote(TS.format(ex.start.atZone(zone))))
+                if (ex.title != null) sb.append(", \"title\": ").append(quote(ex.title))
+                sb.append(", \"start\": ").append(quote(TS.format(ex.start.atZone(zone))))
                     .append(", \"durationMinutes\": ").append(minutes)
                     .append(", \"avgHeartRate\": ").append(ex.avgHeartRate?.toString() ?: "null")
                     .append(", \"calories\": ").append(ex.calories?.let(::num1) ?: "null")

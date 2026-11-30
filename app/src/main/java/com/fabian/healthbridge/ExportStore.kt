@@ -24,7 +24,7 @@ object ExportStore {
 
     /** 导出数据口径版本；升到 8：修正运动平均速度的单位（m/s），
      *  latest.json 的睡眠分期改为按类型汇总，回填最近 30 天。 */
-    const val SCHEMA_VERSION = 8
+    const val SCHEMA_VERSION = 10
 
     data class Snapshot(
         val lastSyncToken: String?,
@@ -76,7 +76,7 @@ object ExportStore {
         prefs(context).edit().putInt(KEY_SCHEMA, version).apply()
     }
 
-    /** 默认 08:30 与 22:45，用户可在界面上改。 */
+    /** 默认 08:30 与 22:45（F 2026-11-30 定），用户可在界面上改。 */
     val DEFAULT_MORNING: LocalTime = LocalTime.of(8, 30)
     val DEFAULT_EVENING: LocalTime = LocalTime.of(22, 45)
 

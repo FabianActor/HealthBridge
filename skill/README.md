@@ -70,7 +70,7 @@ App 不联网、不上传、不写 Health Connect，只在手机上写这两个�
 
 - **Health Connect 里看不到 HealthBridge**：确认 App 已安装并点过授权；Android 13 及以下确认 Health Connect App 已安装。
 - **导出的数据是空的**：先看 OPPO 健康是否在往 Health Connect 写数据。Health Connect 里能看到数据，HealthBridge 才能导出。
-- **历史日没有步数、体重、体脂、活动消耗**：体重、体脂、活动消耗在 OPPO 健康里本来就没有记录；步数受 Health Connect 30 天读取窗口限制，最早只能到首次授权时的窗口边缘，更早的日期没有 `steps_total` 行。历史 CSV 里有睡眠、逐样本心率、静息心率、训练，1.2 起每天还有 `steps_total` 和 `total_calories`；1.3 起还有睡眠分期、血氧、距离/速度（有记录才写）。缺就是没有记录，不是丢数据。
+- **历史日没有步数、体重、体脂、活动消耗**：体重、体脂、活动消耗在 OPPO 健康里本来就没有记录；步数受 Health Connect 30 天读取窗口限制，最早只能到首次授权时的窗口边缘，更早的日期没有 `steps_total` 行。历史 CSV 里有睡眠、逐样本心率、静息心率、训练，1.2 起每天还有 `steps_total` 和 `total_calories`；1.3 起还有睡眠分期、血氧、距离/速度（有记录才写）；1.4 起有按来源的 `steps_source` 和训练标题 `exercise_title`。缺就是没有记录，不是丢数据。
 - **更早的日期没有 CSV，或只有一行 `total_calories`**：Health Connect 默认只允许读最近 30 天；0.2.0 以前还可能留下 `total_calories,1564.5` 的兜底占位文件，那不是真实数据，可以直接删掉。
 - **当天文件一直不更新**：检查省电策略、自启动、后台运行限制；必要时打开 App 点「立即导出」。手机重启后任务通常会自动恢复。
 - **睡眠只有十几分钟或超过 12 小时**：多为手表误判（未摘表、只记录到片段、含白天补睡）。skill 会保留原值并标注，不当作真实睡眠用于趋势。

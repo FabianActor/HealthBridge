@@ -73,8 +73,10 @@ class LatestJsonTest {
               "recordCount": 42,
               "missing": [],
               "sleep": {
-                "totalMinutes": 412,
-                "sessions": [{"start": "2026-11-28T23:40:00+08:00", "end": "2026-11-29T06:32:00+08:00", "stages": {"deep": 95}}]
+                "totalMinutes": 95,
+                "inBedMinutes": 412,
+                "awakeMinutes": 317,
+                "sessions": [{"start": "2026-11-28T23:40:00+08:00", "end": "2026-11-29T06:32:00+08:00", "inBedMinutes": 412, "asleepMinutes": 95, "awakeMinutes": 317, "stages": {"deep": 95}}]
               },
               "steps": 8342,
               "distanceMeters": 5230.5,

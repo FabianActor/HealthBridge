@@ -3,7 +3,7 @@ name: healthbridge-health-import
 title: HealthBridge 健康数据导入
 summary: 读取手机 <导出目录>/ 的按天 CSV 与 latest.json，按固定口径合并睡眠段、计算心率低/均/高与静息心率、标注手表误判和缺失指标，每个日期写成一条 health/healthbridge-daily-YYYY-MM-DD.md；导出时间（默认 08:30、22:45）由 App 配置，不在 skill 内写死。
 description: 当需要导入或读取 HealthBridge / OPPO 健康导出的健康数据、生成手机健康日小结、补写 healthbridge-daily 记录时使用。触发词：HealthBridge、health-YYYY-MM-DD.csv、latest.json、OPPO 健康导出、健康数据导入、healthbridge-daily。
-version: 1.3.0
+version: 1.4.0
 ---
 
 # HealthBridge 健康数据导入
@@ -46,15 +46,17 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 | ------------------------- | --------------------------------------- | ------ | ---------- | ----------------------------------------------------- |
 | `sleep_start`             | 睡眠段开始 `HH:mm:ss`                   | 空     | 入睡时刻   | 与同 recordId 的 `sleep_end`、`sleep_duration` 是一段 |
 | `sleep_end`               | 睡眠段结束 `HH:mm:ss`                   | 空     | 醒来时刻   | `date` 是醒来日                                       |
-| `sleep_duration`          | 该段时长（整数分钟）                    | `min`  | 入睡时刻   | 与起止时间差超过 5 分钟时以时间差为准并注明           |
+| `sleep_duration`          | 实际睡着时长（整数分钟）                | `min`  | 入睡时刻   | v1.4 起按 deep+light+rem+sleeping 计；整段=end−start，清醒段看 `sleep_stage=awake` |
 | `sleep_stage`             | 睡眠分期（deep/light/rem/awake/out_of_bed/sleeping/awake_in_bed/unknown） | 空 | 分期开始时刻 | v1.3 起；与同 recordId 的 `sleep_stage_duration` 是一段 |
 | `sleep_stage_duration`    | 该分期时长（整数分钟）                  | `min`  | 分期开始时刻 | v1.3 起；逐段明细，用来算深睡/浅睡/REM/清醒占比      |
 | `steps_total`             | 当日累计步数                            | `count` | `00:00:00` | 每天一行，取 HC 聚合；仅最近 30 天                    |
+| `steps_source`            | 某来源的当日步数                        | `count` | `00:00:00` | v1.4 起；source 列是来源包名；各来源相加与 `steps_total` 口径不同，别互相校验 |
 | `heart_rate`              | 单次心率采样                            | `bpm`  | 采样时刻   | 每次采样一行                                          |
 | `oxygen_saturation`       | 单次血氧采样                            | `%`    | 采样时刻   | v1.3 起；逐样本一行                                    |
 | `speed`                   | 单次速度采样                            | `m/s`  | 采样时刻   | v1.3 起；HC 速度样本，不是配速                        |
 | `resting_heart_rate`      | 静息心率                                | `bpm`  | `00:00:00` | 当天最后一条                                          |
 | `exercise_type`           | 运动类型（Health Connect 枚举名，小写） | 空     | 开始时刻   | 与同 recordId 的时长/心率/消耗是一段训练              |
+| `exercise_title`          | 训练标题（HC 记录自带，如「健走」）     | 空     | 开始时刻   | v1.4 起；可能为空，比 `exercise_type` 更可读           |
 | `exercise_duration`       | 该次训练时长（整数分钟）                | `min`  | 开始时刻   |                                                       |
 | `exercise_avg_heart_rate` | 该次训练平均心率                        | `bpm`  | 开始时刻   | 可能没有                                              |
 | `exercise_calories`       | 该次训练消耗                            | `kcal` | 开始时刻   | 可能没有                                              |
@@ -69,7 +71,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 | `weight`                  | 体重                                    | `kg`   | `00:00:00` | 当天最后一条                                          |
 | `body_fat`                | 体脂率                                  | `%`    | `00:00:00` | 当天最后一条                                          |
 
-关键点：**CSV 有 `steps_total`、`total_calories`、`distance_total`、`speed_avg`、`oxygen_saturation_*` 和睡眠分期，没有 `heart_rate_min/avg/max` 和 `active_calories_total`**。步数、总消耗都取 HC 聚合值，可能比健康软件首页显示的小（差额是 App 读不到的部分）；心率低/均/高要从逐样本 `heart_rate` 行现算；血氧日统计直接读 `oxygen_saturation_*`，不要用逐样本重算去覆盖。活动消耗只写在 `latest.json`，不要拿总消耗当运动消耗。
+关键点：**CSV 有 `steps_total`、`total_calories`、`distance_total`、`speed_avg`、`oxygen_saturation_*` 和睡眠分期，没有 `heart_rate_min/avg/max` 和 `active_calories_total`**。步数、总消耗都取 HC 聚合值，可能比健康软件首页显示的小（差额是 App 读不到的部分）；心率低/均/高要从逐样本 `heart_rate` 行现算；血氧日统计直接读 `oxygen_saturation_*`，不要用逐样本重算去覆盖。活动消耗只写在 `latest.json`，不要拿总消耗当运动消耗。v1.4 起还有 `steps_source`（各来源原始相加，与去重后的 `steps_total` 可能不一致）和 `exercise_title`（如「健走」）；`sleep_duration` 是实际睡着分钟，不是整段。
 
 ### 2.2 latest.json
 
@@ -83,8 +85,9 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 | `lastSyncToken`    | 本次写入的数据里时间最晚一条记录的时刻；当天无记录为 `null`                 |
 | `recordCount`      | 当日 CSV 的数据行数（不含表头）                                             |
 | `missing`          | 缺失指标名数组，元素用 CSV 的 metric 名                                     |
-| `sleep`            | `null` 或 `{totalMinutes, sessions:[{start,end,stages}]}`，stages 按类型汇总分钟数，时间带 `+08:00` |
+| `sleep`            | `null` 或 `{totalMinutes, inBedMinutes, awakeMinutes, sessions:[{start,end,totalMinutes,inBedMinutes,awakeMinutes,stages}]}`；`totalMinutes` 是实际睡着，`inBedMinutes` 是整段，stages 按类型汇总分钟数，时间带 `+08:00` |
 | `steps`            | 当日累计步数，或 `null`                                                     |
+| `stepsBySource`    | 有步数时写 `{来源包名: 步数}`，各来源原始记录相加；仅非空时出现               |
 | `distanceMeters`   | 当日距离合计（米），或 `null`                                               |
 | `speedAvgMps`      | 当日平均速度（m/s），或 `null`                                              |
 | `oxygenSaturation` | `null` 或 `{min,avg,max}`（%）                                              |
@@ -92,7 +95,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 | `restingHeartRate` | 静息心率，或 `null`                                                         |
 | `activeCalories`   | 当日活动消耗（千卡），或 `null`                                             |
 | `totalCalories`    | 当日总消耗（千卡，含基础代谢），或 `null`                                  |
-| `exercises`        | 数组，元素含 `type`、`start`、`durationMinutes`、`avgHeartRate`、`calories`、`distanceMeters`、`avgSpeedMps` |
+| `exercises`        | 数组，元素含 `type`、`title`、`start`、`durationMinutes`、`avgHeartRate`、`calories`、`distanceMeters`、`avgSpeedMps` |
 | `weightKg`         | 体重（kg），或 `null`                                                       |
 | `bodyFatPercent`   | 体脂率（%），或 `null`                                                      |
 
@@ -137,7 +140,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 同一份 CSV 里可能有多段睡眠，按以下顺序处理：
 
 1. **按 recordId 聚合**：`source` 里的 recordId 相同的一组 `sleep_start` / `sleep_end` / `sleep_duration` 是同一段。缺任一字段的段丢弃，并在日记录里注明“有 1 段睡眠字段不全，未计入”。
-2. **定段**：开始取 `sleep_start`，结束取 `sleep_end`，时长优先用 `sleep_duration`；若 `|结束−开始−记录时长| > 5 分钟`，以起止时间差为准并注明“以起止时间重算”。
+2. **定段**：开始取 `sleep_start`，结束取 `sleep_end`，时长用 `sleep_duration`（v1.4 起是实际睡着分钟）；整段时长 = 结束 − 开始，两者的差是清醒；不要用起止差覆盖 `sleep_duration`。
 3. **合并相邻段**：按开始时间排序，相邻两段间隔 ≤ 30 分钟、且两段都 ≥ 30 分钟时，视为同一晚被手表拆段，合并为一段（开始取第一段开始，结束取最后一段结束）。小于 30 分钟的段不参与合并。
 4. **分类**：
    - 合并后 ≥ 30 分钟且 ≤ 12 小时：有效睡眠。
@@ -195,7 +198,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - 缺失就写“无值/无记录”，**不要填 0、不要插值、不要抄邻近日期**。
 - 缺失项统一收进“缺失”一行，用中文指标名列出；不要只写 `null`。
 - `latest.json.missing` 是 App 侧的权威缺失清单；与 CSV 现算结果冲突时，以能直接读到的原始记录为准，并在口径里说明差异。
-- 历史 CSV 通常有 `heart_rate`、`sleep_*`、`resting_heart_rate`、`exercise_*`、`steps_total`、`total_calories`；v1.3 起还有 `sleep_stage*`、`oxygen_saturation*`、`distance_total`、`speed_avg`，但不是每天都有（取决于手表哪几天记了这些数据）。没有体重、体脂、活动消耗属于数据源限制，不是丢数据。v1.1 及更早版本导出的历史文件可能没有 `steps_total`、`total_calories` 或分期/血氧，以文件里有没有这一行为准。
+- 历史 CSV 通常有 `heart_rate`、`sleep_*`、`resting_heart_rate`、`exercise_*`、`steps_total`、`total_calories`；v1.3 起还有 `sleep_stage*`、`oxygen_saturation*`、`distance_total`、`speed_avg`，v1.4 起有 `steps_source`、`exercise_title`，但不是每天都有（取决于手表哪几天记了这些数据）。没有体重、体脂、活动消耗属于数据源限制，不是丢数据。v1.1 及更早版本导出的历史文件可能没有 `steps_total`、`total_calories` 或分期/血氧，以文件里有没有这一行为准。
 
 ## 七、写成日记录
 
