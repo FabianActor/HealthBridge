@@ -34,6 +34,7 @@ class LatestJsonTest {
             ),
             restingHeartRate = 58L,
             activeCalories = 512.0,
+            totalCalories = null,
             exercises = listOf(
                 ExerciseItem(
                     start = instant("2026-11-29T07:10:00+08:00"),
@@ -65,6 +66,7 @@ class LatestJsonTest {
               "heartRate": {"min": 52, "avg": 82, "max": 133},
               "restingHeartRate": 58,
               "activeCalories": 512,
+              "totalCalories": null,
               "exercises": [
                 {"type": "running", "start": "2026-11-29T07:10:00+08:00", "durationMinutes": 38, "avgHeartRate": 142, "calories": 386}
               ],
@@ -97,6 +99,7 @@ class LatestJsonTest {
             heartRate = emptyList(),
             restingHeartRate = null,
             activeCalories = null,
+            totalCalories = null,
             exercises = emptyList(),
             weightKg = null,
             bodyFatPercent = null,
@@ -119,6 +122,7 @@ class LatestJsonTest {
               "heartRate": null,
               "restingHeartRate": null,
               "activeCalories": null,
+              "totalCalories": null,
               "exercises": [],
               "weightKg": null,
               "bodyFatPercent": null
@@ -138,6 +142,7 @@ class LatestJsonTest {
             heartRate = emptyList(),
             restingHeartRate = null,
             activeCalories = null,
+            totalCalories = null,
             exercises = emptyList(),
             weightKg = null,
             bodyFatPercent = null,

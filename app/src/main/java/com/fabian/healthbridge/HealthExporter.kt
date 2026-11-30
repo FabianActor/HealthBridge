@@ -12,6 +12,7 @@ import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -34,6 +35,8 @@ data class DayData(
     val restingHeartRateAt: Instant? = null,
     val restingHeartRateSource: String = "",
     val activeCalories: Double?,
+    /** 部分健康软件只写「消耗的卡路里总数」（含基础代谢），没有活动消耗这一项。 */
+    val totalCalories: Double?,
     val exercises: List<ExerciseItem>,
     val weightKg: Double?,
     val weightAt: Instant? = null,
@@ -75,7 +78,7 @@ data class ExportOutcome(
  *   没有记录的日子不建空文件（今天除外）。
  * - 之后：从上一次 lastSyncToken 往前多看一天找受影响的日期，逐日整日重读重建，
  *   这样迟到同步的数据能补进对应日期，且整天重写天然按记录 ID 去重。
- * - 归日口径（F 已批 ③）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
+ * - 归日口径：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
  */
 class HealthExporter(private val context: Context) {
 
@@ -86,6 +89,7 @@ class HealthExporter(private val context: Context) {
         const val HEART = "heart_rate_avg"
         const val RESTING = "resting_heart_rate"
         const val CALORIES = "active_calories_total"
+        const val TOTAL_CALORIES = "total_calories"
         const val EXERCISE = "exercise_type"
         const val WEIGHT = "weight"
         const val BODY_FAT = "body_fat"
@@ -97,11 +101,19 @@ class HealthExporter(private val context: Context) {
         var heart: List<HeartRateRecord> = emptyList()
         var resting: List<RestingHeartRateRecord> = emptyList()
         var calories: List<ActiveCaloriesBurnedRecord> = emptyList()
+        var totalCalories: List<TotalCaloriesBurnedRecord> = emptyList()
         var exercises: List<ExerciseSessionRecord> = emptyList()
         var weight: List<WeightRecord> = emptyList()
         var bodyFat: List<BodyFatRecord> = emptyList()
         val readFailures = linkedSetOf<String>()
     }
+
+    /** 单日的步数/消耗聚合；聚合值比逐条求和可靠（多条记录重叠时不会重复计）。 */
+    private data class DayAggregates(
+        val steps: Long?,
+        val activeCalories: Double?,
+        val totalCalories: Double?,
+    )
 
     suspend fun export(
         now: Instant = Instant.now(),
@@ -111,6 +123,13 @@ class HealthExporter(private val context: Context) {
         val today = LocalDate.ofInstant(now, zone)
         var writtenDays = 0
         var latest: Instant? = null
+
+        // 数据口径变化（v2：补总消耗）后重建全部历史文件；只跑一次
+        if (ExportStore.schemaVersion(context) < ExportStore.SCHEMA_VERSION) {
+            Log.d(TAG, "数据口径升级到 v${ExportStore.SCHEMA_VERSION}，重建历史")
+            ExportStore.setBackfillDone(context, false)
+            ExportStore.setSchemaVersion(context, ExportStore.SCHEMA_VERSION)
+        }
 
         if (!ExportStore.backfillDone(context)) {
             val start = earliestDataDate(client, zone, now) ?: today.minusDays(30)
@@ -218,7 +237,8 @@ class HealthExporter(private val context: Context) {
         var date = LocalDate.ofInstant(start, zone)
         val lastDate = LocalDate.ofInstant(end, zone)
         while (!date.isAfter(lastDate)) {
-            buildDay(date, bundle, zone, end)?.let { out[date] = it }
+            val agg = aggregateDay(client, date, zone, end)
+            buildDay(date, bundle, zone, end, agg)?.let { out[date] = it }
             date = date.plusDays(1)
         }
         return out
@@ -233,7 +253,41 @@ class HealthExporter(private val context: Context) {
         val dayStart = date.atStartOfDay(zone).toInstant()
         val dayEnd = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), now)
         val bundle = readBundle(client, dayStart.minus(1, ChronoUnit.DAYS), dayEnd)
-        return buildDay(date, bundle, zone, dayEnd) ?: emptyDay(date, bundle.readFailures)
+        val agg = aggregateDay(client, date, zone, now)
+        return buildDay(date, bundle, zone, dayEnd, agg) ?: emptyDay(date, bundle.readFailures)
+    }
+
+    private suspend fun aggregateDay(
+        client: HealthConnectClient,
+        date: LocalDate,
+        zone: ZoneId,
+        windowEnd: Instant,
+    ): DayAggregates? {
+        val start = date.atStartOfDay(zone).toInstant()
+        val end = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), windowEnd)
+        if (!start.isBefore(end)) return null
+        return try {
+            val agg = client.aggregate(
+                AggregateRequest(
+                    metrics = setOf(
+                        StepsRecord.COUNT_TOTAL,
+                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                        TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+                    ),
+                    timeRangeFilter = TimeRangeFilter.between(start, end),
+                )
+            )
+            DayAggregates(
+                steps = agg[StepsRecord.COUNT_TOTAL]?.takeIf { it > 0 },
+                activeCalories = agg[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]
+                    ?.inKilocalories?.takeIf { it > 0 },
+                totalCalories = agg[TotalCaloriesBurnedRecord.ENERGY_TOTAL]
+                    ?.inKilocalories?.takeIf { it > 0 },
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "聚合 $date 失败：${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
     }
 
     private fun emptyDay(date: LocalDate, failures: Set<String>): DayData = DayData(
@@ -243,24 +297,40 @@ class HealthExporter(private val context: Context) {
         heartRate = emptyList(),
         restingHeartRate = null,
         activeCalories = null,
+        totalCalories = null,
         exercises = emptyList(),
         weightKg = null,
         bodyFatPercent = null,
-        missing = (failures + listOf(SLEEP, STEPS, HEART, RESTING, CALORIES, EXERCISE, WEIGHT, BODY_FAT)).toMutableSet(),
+        missing = (failures + listOf(SLEEP, STEPS, HEART, RESTING, CALORIES, TOTAL_CALORIES, EXERCISE, WEIGHT, BODY_FAT)).toMutableSet(),
     )
 
-    /** 把一段窗口的原始记录归到某一天；整天没有任何记录时返回 null（不建空文件）。 */
+    /** 把一段窗口的原始记录归到某一天；整天没有任何记录时返回 null（不建空文件）。
+     *  有聚合结果时步数/消耗优先用聚合值（重叠记录不会重复计）。 */
     private fun buildDay(
         date: LocalDate,
         b: Bundle,
         zone: ZoneId,
         windowEnd: Instant,
+        agg: DayAggregates? = null,
     ): DayData? {
         val dayStart = date.atStartOfDay(zone).toInstant()
         val dayEnd = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), windowEnd)
         if (!dayStart.isBefore(dayEnd)) return null
 
         fun inWindow(time: Instant) = time >= dayStart && time < dayEnd
+
+        // HC 对 30 天以前只给一个兜底聚合值（实测恒为 1564.5 kcal），原始记录一条都读不到。
+        // 这种"只有聚合值、没有原始记录"的日子不建文件，免得写出假数据。
+        val hasRawRecord = b.sleep.any { inWindow(it.endTime) } ||
+            b.steps.any { inWindow(it.endTime) } ||
+            b.heart.any { rec -> rec.samples.any { inWindow(it.time) } } ||
+            b.resting.any { inWindow(it.time) } ||
+            b.calories.any { inWindow(it.endTime) } ||
+            b.totalCalories.any { inWindow(it.endTime) } ||
+            b.exercises.any { inWindow(it.endTime) } ||
+            b.weight.any { inWindow(it.time) } ||
+            b.bodyFat.any { inWindow(it.time) }
+        if (!hasRawRecord) return null
 
         val sleep = b.sleep
             .distinctBy { it.metadata.id }
@@ -272,7 +342,7 @@ class HealthExporter(private val context: Context) {
             .distinctBy { it.metadata.id }
             .filter { inWindow(it.endTime) }
             .distinctBy { listOf(it.startTime, it.endTime, it.count, it.metadata.dataOrigin.packageName) }
-        val stepsTotal = stepRecords.takeIf { it.isNotEmpty() }?.sumOf { it.count }
+        val stepsTotal = agg?.steps ?: stepRecords.takeIf { it.isNotEmpty() }?.sumOf { it.count }
 
         val hr = b.heart
             .distinctBy { it.metadata.id }
@@ -294,7 +364,18 @@ class HealthExporter(private val context: Context) {
             .distinctBy { it.metadata.id }
             .filter { inWindow(it.endTime) }
             .distinctBy { listOf(it.startTime, it.endTime, it.energy.inKilocalories, it.metadata.dataOrigin.packageName) }
-        val calories = calorieRecords.takeIf { it.isNotEmpty() }?.sumOf { it.energy.inKilocalories }
+        val calories = agg?.activeCalories
+            ?: calorieRecords.takeIf { it.isNotEmpty() }?.sumOf { it.energy.inKilocalories }
+
+        val totalCalorieRecords = b.totalCalories
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.endTime) }
+            .distinctBy { listOf(it.startTime, it.endTime, it.energy.inKilocalories, it.metadata.dataOrigin.packageName) }
+        val totalCalories = agg?.totalCalories
+            ?: totalCalorieRecords
+                .takeIf { it.isNotEmpty() }
+                ?.sumOf { it.energy.inKilocalories }
+                ?.takeIf { it > 0.0 }
 
         val exerciseRecords = b.exercises
             .distinctBy { it.metadata.id }
@@ -330,18 +411,19 @@ class HealthExporter(private val context: Context) {
             .filter { inWindow(it.time) }
             .maxByOrNull { it.time }
 
-        val hasAny = sleep.isNotEmpty() || stepRecords.isNotEmpty() || hr.isNotEmpty() ||
-            restingRecord != null || calorieRecords.isNotEmpty() || exercises.isNotEmpty() ||
-            weightRecord != null || bodyFatRecord != null
+        val hasAny = sleep.isNotEmpty() || stepsTotal != null || hr.isNotEmpty() ||
+            restingRecord != null || calories != null || totalCalories != null ||
+            exercises.isNotEmpty() || weightRecord != null || bodyFatRecord != null
         if (!hasAny) return null
 
         val missing = linkedSetOf<String>().apply {
             addAll(b.readFailures)
             if (sleep.isEmpty()) add(SLEEP)
-            if (stepRecords.isEmpty()) add(STEPS)
+            if (stepsTotal == null) add(STEPS)
             if (hr.isEmpty()) add(HEART)
             if (restingRecord == null) add(RESTING)
-            if (calorieRecords.isEmpty()) add(CALORIES)
+            if (calories == null) add(CALORIES)
+            if (totalCalories == null) add(TOTAL_CALORIES)
             if (exercises.isEmpty()) add(EXERCISE)
             if (weightRecord == null) add(WEIGHT)
             if (bodyFatRecord == null) add(BODY_FAT)
@@ -356,6 +438,7 @@ class HealthExporter(private val context: Context) {
             restingHeartRateAt = restingRecord?.time,
             restingHeartRateSource = restingRecord?.metadata?.dataOrigin?.packageName ?: "",
             activeCalories = calories,
+            totalCalories = totalCalories,
             exercises = exercises,
             weightKg = weightRecord?.weight?.inKilograms,
             weightAt = weightRecord?.time,
@@ -378,6 +461,7 @@ class HealthExporter(private val context: Context) {
         b.heart = read(HeartRateRecord::class, client, start, end, HEART, b.readFailures)
         b.resting = read(RestingHeartRateRecord::class, client, start, end, RESTING, b.readFailures)
         b.calories = read(ActiveCaloriesBurnedRecord::class, client, start, end, CALORIES, b.readFailures)
+        b.totalCalories = read(TotalCaloriesBurnedRecord::class, client, start, end, TOTAL_CALORIES, b.readFailures)
         b.exercises = read(ExerciseSessionRecord::class, client, start, end, EXERCISE, b.readFailures)
         b.weight = read(WeightRecord::class, client, start, end, WEIGHT, b.readFailures)
         b.bodyFat = read(BodyFatRecord::class, client, start, end, BODY_FAT, b.readFailures)
@@ -473,6 +557,10 @@ class HealthExporter(private val context: Context) {
         }
         day.bodyFatPercent?.let { pct ->
             csv.row(day.date.toString(), "00:00:00", "body_fat", fmt1(pct), "%", day.bodyFatSource)
+        }
+        day.totalCalories?.let { kcal ->
+            // 当日累计类统一 00:00:00（10.5）；部分健康软件只给总消耗
+            csv.row(day.date.toString(), "00:00:00", "total_calories", fmt1(kcal), "kcal", "")
         }
     }
 

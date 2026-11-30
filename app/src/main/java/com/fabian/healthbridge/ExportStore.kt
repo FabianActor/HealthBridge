@@ -20,6 +20,10 @@ object ExportStore {
     private const val KEY_EVENING = "exportEveningMinute"
     private const val KEY_APPLIED = "exportTimesApplied"
     private const val KEY_SCHEDULE_ENABLED = "scheduleEnabled"
+    private const val KEY_SCHEMA = "dataSchemaVersion"
+
+    /** 导出数据口径版本；升到 5：只有聚合值、没有原始记录的日子不再生成 CSV（30 天以前的兜底值）。 */
+    const val SCHEMA_VERSION = 5
 
     data class Snapshot(
         val lastSyncToken: String?,
@@ -63,6 +67,12 @@ object ExportStore {
 
     fun setBackfillDone(context: Context, done: Boolean) {
         prefs(context).edit().putBoolean(KEY_BACKFILL_DONE, done).apply()
+    }
+
+    fun schemaVersion(context: Context): Int = prefs(context).getInt(KEY_SCHEMA, 0)
+
+    fun setSchemaVersion(context: Context, version: Int) {
+        prefs(context).edit().putInt(KEY_SCHEMA, version).apply()
     }
 
     /** 默认 08:30 与 22:45（F 2026-11-30 定），用户可在界面上改。 */

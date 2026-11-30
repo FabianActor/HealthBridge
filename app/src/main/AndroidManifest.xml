@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 3.2 的 8 条只读权限，仅这些 -->
+    <!-- 3.2 的 8 条只读权限 -->
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
@@ -12,8 +12,14 @@
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
 
+    <!-- 追加：部分健康软件只写「消耗的卡路里总数」（TotalCaloriesBurned），不写活动消耗 -->
+    <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED" />
+
     <!-- 后台 WorkManager 读取 Health Connect 必需，仍是只读 -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+
+    <!-- 追加：读 30 天以前的全部历史（Android 14+ 的「其他访问权限」，需用户单独授权） -->
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
 
     <!-- 直接写 /sdcard/Documents/HealthBridge/ 并做原子 rename -->
     <uses-permission

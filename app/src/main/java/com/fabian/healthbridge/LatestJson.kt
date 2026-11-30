@@ -6,7 +6,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 /**
- * 生成 `latest.json`（字段与顺序固定）。
+ * 生成 `latest.json`（规格 5.7 的字段，顺序固定）。
  *
  * 纯 Kotlin、不依赖 org.json：字段顺序和数字格式都由这里定死，
  * 同一天重导两次除 `generatedAt` 外逐字节一致（5.9）。
@@ -61,6 +61,7 @@ internal object LatestJson {
 
         field(sb, "restingHeartRate", day.restingHeartRate?.toString() ?: "null", last = false)
         field(sb, "activeCalories", day.activeCalories?.let(::num1) ?: "null", last = false)
+        field(sb, "totalCalories", day.totalCalories?.let(::num1) ?: "null", last = false)
 
         // exercises
         if (day.exercises.isEmpty()) {
