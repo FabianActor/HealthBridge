@@ -1,0 +1,124 @@
+package com.fabian.healthbridge
+
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+
+/**
+ * 生成 `latest.json`（字段与顺序固定）。
+ *
+ * 纯 Kotlin、不依赖 org.json：字段顺序和数字格式都由这里定死，
+ * 同一天重导两次除 `generatedAt` 外逐字节一致（5.9）。
+ */
+internal object LatestJson {
+
+    private val TS: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX")
+
+    fun build(
+        day: DayData,
+        generatedAt: OffsetDateTime,
+        recordCount: Int,
+        lastSyncToken: String?,
+        zone: ZoneId,
+    ): String {
+        val sb = StringBuilder(1024)
+        sb.append("{\n")
+        field(sb, "schemaVersion", "1", last = false)
+        field(sb, "generatedAt", quote(TS.format(generatedAt)), last = false)
+        field(sb, "date", quote(day.date.toString()), last = false)
+        field(sb, "lastSyncToken", lastSyncToken?.let(::quote) ?: "null", last = false)
+        field(sb, "recordCount", recordCount.toString(), last = false)
+        field(sb, "missing", stringArray(day.missing.toList()), last = false)
+
+        // sleep
+        if (day.sleep.isEmpty()) {
+            field(sb, "sleep", "null", last = false)
+        } else {
+            sb.append("  \"sleep\": {\n")
+            val totalMinutes = day.sleep.sumOf { ChronoUnit.MINUTES.between(it.start, it.end) }
+            sb.append("    \"totalMinutes\": ").append(totalMinutes).append(",\n")
+            sb.append("    \"sessions\": [")
+            day.sleep.forEachIndexed { index, session ->
+                if (index > 0) sb.append(", ")
+                sb.append("{\"start\": ").append(quote(TS.format(session.start.atZone(zone))))
+                    .append(", \"end\": ").append(quote(TS.format(session.end.atZone(zone)))).append("}")
+            }
+            sb.append("]\n  },\n")
+        }
+
+        field(sb, "steps", day.stepsTotal?.toString() ?: "null", last = false)
+
+        // heartRate：没有样本时整体 null（5.8）
+        if (day.heartRate.isEmpty()) {
+            field(sb, "heartRate", "null", last = false)
+        } else {
+            val bpms = day.heartRate.map { it.bpm }
+            sb.append("  \"heartRate\": {\"min\": ").append(bpms.min())
+                .append(", \"avg\": ").append(bpms.average().roundToLong())
+                .append(", \"max\": ").append(bpms.max()).append("},\n")
+        }
+
+        field(sb, "restingHeartRate", day.restingHeartRate?.toString() ?: "null", last = false)
+        field(sb, "activeCalories", day.activeCalories?.let(::num1) ?: "null", last = false)
+
+        // exercises
+        if (day.exercises.isEmpty()) {
+            field(sb, "exercises", "[]", last = false)
+        } else {
+            sb.append("  \"exercises\": [\n")
+            day.exercises.forEachIndexed { index, ex ->
+                val minutes = ChronoUnit.MINUTES.between(ex.start, ex.end)
+                sb.append("    {\"type\": ").append(quote(ex.typeName))
+                    .append(", \"start\": ").append(quote(TS.format(ex.start.atZone(zone))))
+                    .append(", \"durationMinutes\": ").append(minutes)
+                    .append(", \"avgHeartRate\": ").append(ex.avgHeartRate?.toString() ?: "null")
+                    .append(", \"calories\": ").append(ex.calories?.let(::num1) ?: "null")
+                    .append("}")
+                if (index < day.exercises.lastIndex) sb.append(",")
+                sb.append("\n")
+            }
+            sb.append("  ],\n")
+        }
+
+        field(sb, "weightKg", day.weightKg?.let(::num1) ?: "null", last = false)
+        field(sb, "bodyFatPercent", day.bodyFatPercent?.let(::num1) ?: "null", last = true)
+        sb.append("}\n")
+        return sb.toString()
+    }
+
+    private fun field(sb: StringBuilder, name: String, value: String, last: Boolean) {
+        sb.append("  \"").append(name).append("\": ").append(value)
+        if (!last) sb.append(",")
+        sb.append("\n")
+    }
+
+    private fun stringArray(values: List<String>): String =
+        values.joinToString(prefix = "[", postfix = "]") { quote(it) }
+
+    private fun num1(value: Double): String {
+        val rounded = Math.round(value * 10.0) / 10.0
+        return if (rounded == Math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
+    }
+
+    private fun Long.roundToLong(): Long = this
+
+    private fun Double.roundToLong(): Long = Math.round(this)
+
+    private fun quote(raw: String): String {
+        val sb = StringBuilder(raw.length + 2)
+        sb.append('"')
+        for (c in raw) {
+            when (c) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c < ' ') sb.append(String.format("\\u%04x", c.code)) else sb.append(c)
+            }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+}

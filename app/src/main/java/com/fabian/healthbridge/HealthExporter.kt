@@ -1,0 +1,540 @@
+package com.fabian.healthbridge
+
+import android.content.Context
+import android.util.Log
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.request.AggregateRequest
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import kotlin.reflect.KClass
+
+/** 某一天的聚合结果。CSV 由它拼出，latest.json 也由它生成。 */
+data class DayData(
+    val date: LocalDate,
+    val sleep: List<SleepSession>,
+    /** 无步数记录时为 null（5.8 置 null 并进 missing）。 */
+    val stepsTotal: Long?,
+    val heartRate: List<HeartRatePoint>,
+    val restingHeartRate: Long?,
+    val restingHeartRateAt: Instant? = null,
+    val restingHeartRateSource: String = "",
+    val activeCalories: Double?,
+    val exercises: List<ExerciseItem>,
+    val weightKg: Double?,
+    val weightAt: Instant? = null,
+    val weightSource: String = "",
+    val bodyFatPercent: Double?,
+    val bodyFatAt: Instant? = null,
+    val bodyFatSource: String = "",
+    val missing: MutableSet<String>,
+)
+
+data class SleepSession(val start: Instant, val end: Instant, val source: String)
+
+data class HeartRatePoint(val at: Instant, val bpm: Long, val source: String)
+
+data class ExerciseItem(
+    val start: Instant,
+    val end: Instant,
+    val typeName: String,
+    val avgHeartRate: Long?,
+    val calories: Double?,
+    val source: String,
+)
+
+data class ExportOutcome(
+    val today: DayData,
+    val csvFile: File,
+    val latestJsonFile: File,
+    val csvDataRows: Int,
+    /** 本次写过的天数（含今天；回填时是历史天数）。 */
+    val writtenDays: Int,
+    /** 本次写入的数据里时间最晚的那条记录（无数据为 null），作为下一次增量的游标。 */
+    val lastSyncToken: String?,
+)
+
+/**
+ * 读取 Health Connect 数据并写文件。
+ *
+ * - 首次运行：从 HC 里最早有步数的那一年开始按月回填，每天一个 CSV；
+ *   没有记录的日子不建空文件（今天除外）。
+ * - 之后：从上一次 lastSyncToken 往前多看一天找受影响的日期，逐日整日重读重建，
+ *   这样迟到同步的数据能补进对应日期，且整天重写天然按记录 ID 去重。
+ * - 归日口径（已确认）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
+ */
+class HealthExporter(private val context: Context) {
+
+    private companion object {
+        const val TAG = "HealthBridge"
+        const val SLEEP = "sleep_duration"
+        const val STEPS = "steps_total"
+        const val HEART = "heart_rate_avg"
+        const val RESTING = "resting_heart_rate"
+        const val CALORIES = "active_calories_total"
+        const val EXERCISE = "exercise_type"
+        const val WEIGHT = "weight"
+        const val BODY_FAT = "body_fat"
+    }
+
+    private class Bundle {
+        var sleep: List<SleepSessionRecord> = emptyList()
+        var steps: List<StepsRecord> = emptyList()
+        var heart: List<HeartRateRecord> = emptyList()
+        var resting: List<RestingHeartRateRecord> = emptyList()
+        var calories: List<ActiveCaloriesBurnedRecord> = emptyList()
+        var exercises: List<ExerciseSessionRecord> = emptyList()
+        var weight: List<WeightRecord> = emptyList()
+        var bodyFat: List<BodyFatRecord> = emptyList()
+        val readFailures = linkedSetOf<String>()
+    }
+
+    suspend fun export(
+        now: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): ExportOutcome {
+        val client = HealthConnectClient.getOrCreate(context)
+        val today = LocalDate.ofInstant(now, zone)
+        var writtenDays = 0
+        var latest: Instant? = null
+
+        if (!ExportStore.backfillDone(context)) {
+            val start = earliestDataDate(client, zone, now) ?: today.minusDays(30)
+            Log.d(TAG, "首次回填：$start → $today")
+            var cursor = start.withDayOfMonth(1)
+            while (!cursor.isAfter(today)) {
+                val monthStart = cursor.atStartOfDay(zone).toInstant()
+                val monthEnd = minOf(cursor.plusMonths(1).atStartOfDay(zone).toInstant(), now)
+                if (monthStart.isBefore(monthEnd)) {
+                    val days = readDaysRange(client, monthStart.minus(1, ChronoUnit.DAYS), monthEnd, zone)
+                    for ((date, day) in days) {
+                        if (date.isAfter(today)) continue
+                        writeDay(day, zone)
+                        writtenDays++
+                        latest = maxInstant(latest, day.latestInstant())
+                    }
+                }
+                cursor = cursor.plusMonths(1)
+            }
+            ExportStore.setBackfillDone(context, true)
+            Log.d(TAG, "回填完成：写 $writtenDays 天")
+        }
+
+        val incStart = ExportStore.lastSyncInstant(context, zone)
+            ?.minus(1, ChronoUnit.DAYS)
+            ?: today.minusDays(1).atStartOfDay(zone).toInstant()
+        val affected = readDaysRange(client, incStart, now, zone).keys
+            .filter { !it.isAfter(today) }
+            .sorted()
+        for (date in affected) {
+            val day = readDay(client, date, zone, now)
+            writeDay(day, zone)
+            writtenDays++
+            latest = maxInstant(latest, day.latestInstant())
+        }
+
+        // 今天必写，即使 0 行（供外部应用读取）；latest.json 只描述今天。
+        val todayDay = readDay(client, today, zone, now)
+        val csv = CsvWriter()
+        appendCsv(csv, todayDay, zone)
+        val csvFile = ExportPaths.csv(today.toString())
+        ExportPaths.atomicWrite(csvFile, csv.toBytes())
+        latest = maxInstant(latest, todayDay.latestInstant())
+
+        val lastSyncToken = latest?.let { DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(it.atZone(zone)) }
+        val json = LatestJson.build(
+            day = todayDay,
+            generatedAt = now.atZone(zone).toOffsetDateTime(),
+            recordCount = csv.dataRowCount,
+            lastSyncToken = lastSyncToken,
+            zone = zone,
+        )
+        val jsonFile = ExportPaths.json()
+        ExportPaths.atomicWrite(jsonFile, json.toByteArray(Charsets.UTF_8))
+
+        Log.d(TAG, "导出 $today：今天 ${csv.dataRowCount} 行，本次写 $writtenDays 天，token=$lastSyncToken")
+
+        return ExportOutcome(
+            today = todayDay,
+            csvFile = csvFile,
+            latestJsonFile = jsonFile,
+            csvDataRows = csv.dataRowCount,
+            writtenDays = writtenDays,
+            lastSyncToken = lastSyncToken,
+        )
+    }
+
+    /** 回填起点：从今年往前逐年查步数总量，第一个有数据的年份从 1 月 1 日开始。 */
+    private suspend fun earliestDataDate(
+        client: HealthConnectClient,
+        zone: ZoneId,
+        now: Instant,
+    ): LocalDate? {
+        var year = LocalDate.ofInstant(now, zone).year
+        while (year >= 2018) {
+            val start = LocalDate.of(year, 1, 1).atStartOfDay(zone).toInstant()
+            val end = LocalDate.of(year + 1, 1, 1).atStartOfDay(zone).toInstant()
+            val result = try {
+                client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(StepsRecord.COUNT_TOTAL),
+                        timeRangeFilter = TimeRangeFilter.between(start, end),
+                    )
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "探测 $year 年数据失败：${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+            val count = result?.get(StepsRecord.COUNT_TOTAL) ?: 0L
+            if (count > 0) return LocalDate.of(year, 1, 1)
+            year--
+        }
+        return null
+    }
+
+    /** 一段窗口内逐日的聚合结果；用于回填和增量探测。 */
+    private suspend fun readDaysRange(
+        client: HealthConnectClient,
+        start: Instant,
+        end: Instant,
+        zone: ZoneId,
+    ): Map<LocalDate, DayData> {
+        val bundle = readBundle(client, start, end)
+        val out = linkedMapOf<LocalDate, DayData>()
+        var date = LocalDate.ofInstant(start, zone)
+        val lastDate = LocalDate.ofInstant(end, zone)
+        while (!date.isAfter(lastDate)) {
+            buildDay(date, bundle, zone, end)?.let { out[date] = it }
+            date = date.plusDays(1)
+        }
+        return out
+    }
+
+    private suspend fun readDay(
+        client: HealthConnectClient,
+        date: LocalDate,
+        zone: ZoneId,
+        now: Instant,
+    ): DayData {
+        val dayStart = date.atStartOfDay(zone).toInstant()
+        val dayEnd = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), now)
+        val bundle = readBundle(client, dayStart.minus(1, ChronoUnit.DAYS), dayEnd)
+        return buildDay(date, bundle, zone, dayEnd) ?: emptyDay(date, bundle.readFailures)
+    }
+
+    private fun emptyDay(date: LocalDate, failures: Set<String>): DayData = DayData(
+        date = date,
+        sleep = emptyList(),
+        stepsTotal = null,
+        heartRate = emptyList(),
+        restingHeartRate = null,
+        activeCalories = null,
+        exercises = emptyList(),
+        weightKg = null,
+        bodyFatPercent = null,
+        missing = (failures + listOf(SLEEP, STEPS, HEART, RESTING, CALORIES, EXERCISE, WEIGHT, BODY_FAT)).toMutableSet(),
+    )
+
+    /** 把一段窗口的原始记录归到某一天；整天没有任何记录时返回 null（不建空文件）。 */
+    private fun buildDay(
+        date: LocalDate,
+        b: Bundle,
+        zone: ZoneId,
+        windowEnd: Instant,
+    ): DayData? {
+        val dayStart = date.atStartOfDay(zone).toInstant()
+        val dayEnd = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), windowEnd)
+        if (!dayStart.isBefore(dayEnd)) return null
+
+        fun inWindow(time: Instant) = time >= dayStart && time < dayEnd
+
+        val sleep = b.sleep
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.endTime) && it.endTime >= it.startTime }
+            .sortedBy { it.startTime }
+            .map { SleepSession(it.startTime, it.endTime, it.metadata.dataOrigin.packageName) }
+
+        val stepRecords = b.steps
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.endTime) }
+            .distinctBy { listOf(it.startTime, it.endTime, it.count, it.metadata.dataOrigin.packageName) }
+        val stepsTotal = stepRecords.takeIf { it.isNotEmpty() }?.sumOf { it.count }
+
+        val hr = b.heart
+            .distinctBy { it.metadata.id }
+            .flatMap { rec ->
+                rec.samples
+                    .filter { inWindow(it.time) }
+                    .map { HeartRatePoint(it.time, it.beatsPerMinute, rec.metadata.dataOrigin.packageName) }
+            }
+            // 同一时刻同值同来源的样本可能来自两条重叠的 HC 记录，按内容再去一次重
+            .distinctBy { listOf(it.at, it.bpm, it.source) }
+            .sortedBy { it.at }
+
+        val restingRecord = b.resting
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.time) }
+            .maxByOrNull { it.time }
+
+        val calorieRecords = b.calories
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.endTime) }
+            .distinctBy { listOf(it.startTime, it.endTime, it.energy.inKilocalories, it.metadata.dataOrigin.packageName) }
+        val calories = calorieRecords.takeIf { it.isNotEmpty() }?.sumOf { it.energy.inKilocalories }
+
+        val exerciseRecords = b.exercises
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.endTime) }
+            .distinctBy { listOf(it.startTime, it.endTime, it.exerciseType, it.metadata.dataOrigin.packageName) }
+            .sortedBy { it.startTime }
+
+        val hrSamples = b.heart.flatMap { it.samples }
+        val exercises = exerciseRecords.map { rec ->
+            val samples = hrSamples.filter { it.time >= rec.startTime && it.time <= rec.endTime }
+            val avg = if (samples.isEmpty()) null else samples.sumOf { it.beatsPerMinute } / samples.size
+            val kcal = calorieRecords
+                .filter { it.endTime > rec.startTime && it.startTime < rec.endTime }
+                .sumOf { it.energy.inKilocalories }
+                .takeIf { it > 0.0 }
+            ExerciseItem(
+                start = rec.startTime,
+                end = rec.endTime,
+                typeName = exerciseTypeName(rec.exerciseType),
+                avgHeartRate = avg,
+                calories = kcal,
+                source = rec.metadata.dataOrigin.packageName,
+            )
+        }
+
+        val weightRecord = b.weight
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.time) }
+            .maxByOrNull { it.time }
+
+        val bodyFatRecord = b.bodyFat
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.time) }
+            .maxByOrNull { it.time }
+
+        val hasAny = sleep.isNotEmpty() || stepRecords.isNotEmpty() || hr.isNotEmpty() ||
+            restingRecord != null || calorieRecords.isNotEmpty() || exercises.isNotEmpty() ||
+            weightRecord != null || bodyFatRecord != null
+        if (!hasAny) return null
+
+        val missing = linkedSetOf<String>().apply {
+            addAll(b.readFailures)
+            if (sleep.isEmpty()) add(SLEEP)
+            if (stepRecords.isEmpty()) add(STEPS)
+            if (hr.isEmpty()) add(HEART)
+            if (restingRecord == null) add(RESTING)
+            if (calorieRecords.isEmpty()) add(CALORIES)
+            if (exercises.isEmpty()) add(EXERCISE)
+            if (weightRecord == null) add(WEIGHT)
+            if (bodyFatRecord == null) add(BODY_FAT)
+        }
+
+        return DayData(
+            date = date,
+            sleep = sleep,
+            stepsTotal = stepsTotal,
+            heartRate = hr,
+            restingHeartRate = restingRecord?.beatsPerMinute,
+            restingHeartRateAt = restingRecord?.time,
+            restingHeartRateSource = restingRecord?.metadata?.dataOrigin?.packageName ?: "",
+            activeCalories = calories,
+            exercises = exercises,
+            weightKg = weightRecord?.weight?.inKilograms,
+            weightAt = weightRecord?.time,
+            weightSource = weightRecord?.metadata?.dataOrigin?.packageName ?: "",
+            bodyFatPercent = bodyFatRecord?.percentage?.value,
+            bodyFatAt = bodyFatRecord?.time,
+            bodyFatSource = bodyFatRecord?.metadata?.dataOrigin?.packageName ?: "",
+            missing = missing,
+        )
+    }
+
+    private suspend fun readBundle(
+        client: HealthConnectClient,
+        start: Instant,
+        end: Instant,
+    ): Bundle {
+        val b = Bundle()
+        b.sleep = read(SleepSessionRecord::class, client, start, end, SLEEP, b.readFailures)
+        b.steps = read(StepsRecord::class, client, start, end, STEPS, b.readFailures)
+        b.heart = read(HeartRateRecord::class, client, start, end, HEART, b.readFailures)
+        b.resting = read(RestingHeartRateRecord::class, client, start, end, RESTING, b.readFailures)
+        b.calories = read(ActiveCaloriesBurnedRecord::class, client, start, end, CALORIES, b.readFailures)
+        b.exercises = read(ExerciseSessionRecord::class, client, start, end, EXERCISE, b.readFailures)
+        b.weight = read(WeightRecord::class, client, start, end, WEIGHT, b.readFailures)
+        b.bodyFat = read(BodyFatRecord::class, client, start, end, BODY_FAT, b.readFailures)
+        return b
+    }
+
+    private suspend fun <T : Record> read(
+        type: KClass<T>,
+        client: HealthConnectClient,
+        start: Instant,
+        end: Instant,
+        label: String,
+        failures: MutableSet<String>,
+    ): List<T> {
+        return try {
+            val out = ArrayList<T>()
+            var token: String? = null
+            do {
+                val response = client.readRecords(
+                    ReadRecordsRequest(
+                        recordType = type,
+                        timeRangeFilter = TimeRangeFilter.between(start, end),
+                        pageToken = token,
+                    )
+                )
+                out.addAll(response.records)
+                token = response.pageToken
+            } while (token != null)
+            Log.d(TAG, "读取 $label ${out.size} 条")
+            out
+        } catch (e: Exception) {
+            // 无权限或单项读取失败：跳过这一项，不整体放弃（3.4）
+            Log.w(TAG, "读取 $label 失败：${e.javaClass.simpleName}: ${e.message}", e)
+            failures.add(label)
+            emptyList()
+        }
+    }
+
+    private fun writeDay(day: DayData, zone: ZoneId) {
+        val csv = CsvWriter()
+        appendCsv(csv, day, zone)
+        val target = ExportPaths.csv(day.date.toString())
+        val bytes = csv.toBytes()
+        // 内容没变就不动文件，避免历史日期每次增量都被重写（第 5 条归档规则）
+        if (target.exists() && target.length() == bytes.size.toLong() &&
+            target.readBytes().contentEquals(bytes)
+        ) {
+            return
+        }
+        ExportPaths.atomicWrite(target, bytes)
+    }
+
+    private fun appendCsv(csv: CsvWriter, day: DayData, zone: ZoneId) {
+        val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+        fun local(instant: Instant) = instant.atZone(zone)
+
+        for (session in day.sleep) {
+            val wake = local(session.end)
+            val date = wake.toLocalDate().toString()
+            val minutes = ChronoUnit.MINUTES.between(session.start, session.end)
+            csv.row(date, local(session.start).format(timeFmt), "sleep_start", local(session.start).format(timeFmt), "", session.source)
+            csv.row(date, wake.format(timeFmt), "sleep_end", wake.format(timeFmt), "", session.source)
+            csv.row(date, local(session.start).format(timeFmt), "sleep_duration", minutes.toString(), "min", session.source)
+        }
+
+        for (point in day.heartRate) {
+            val t = local(point.at)
+            csv.row(t.toLocalDate().toString(), t.format(timeFmt), "heart_rate", point.bpm.toString(), "bpm", point.source)
+        }
+
+        day.restingHeartRate?.let { bpm ->
+            // 静息心率没有精确时刻，归到当天 00:00:00（与 10.5 的积累类口径一致）
+            csv.row(day.date.toString(), "00:00:00", "resting_heart_rate", bpm.toString(), "bpm", day.restingHeartRateSource)
+        }
+
+        for (ex in day.exercises) {
+            val end = local(ex.end)
+            val date = end.toLocalDate().toString()
+            val minutes = ChronoUnit.MINUTES.between(ex.start, ex.end)
+            csv.row(date, local(ex.start).format(timeFmt), "exercise_type", ex.typeName, "", ex.source)
+            csv.row(date, local(ex.start).format(timeFmt), "exercise_duration", minutes.toString(), "min", ex.source)
+            ex.avgHeartRate?.let {
+                csv.row(date, local(ex.start).format(timeFmt), "exercise_avg_heart_rate", it.toString(), "bpm", ex.source)
+            }
+            ex.calories?.let {
+                csv.row(date, local(ex.start).format(timeFmt), "exercise_calories", fmt1(it), "kcal", ex.source)
+            }
+        }
+
+        day.weightKg?.let { kg ->
+            csv.row(day.date.toString(), "00:00:00", "weight", fmt1(kg), "kg", day.weightSource)
+        }
+        day.bodyFatPercent?.let { pct ->
+            csv.row(day.date.toString(), "00:00:00", "body_fat", fmt1(pct), "%", day.bodyFatSource)
+        }
+    }
+
+    private fun fmt1(value: Double): String {
+        val rounded = Math.round(value * 10.0) / 10.0
+        return if (rounded == Math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
+    }
+
+    private fun maxInstant(a: Instant?, b: Instant?): Instant? = when {
+        a == null -> b
+        b == null -> a
+        else -> if (a > b) a else b
+    }
+
+    private fun DayData.latestInstant(): Instant? {
+        val candidates = buildList {
+            sleep.forEach { add(it.end) }
+            heartRate.forEach { add(it.at) }
+            exercises.forEach { add(it.end) }
+            restingHeartRateAt?.let { add(it) }
+            weightAt?.let { add(it) }
+            bodyFatAt?.let { add(it) }
+        }
+        return candidates.maxOrNull()
+    }
+}
+
+internal fun exerciseTypeName(type: Int): String = when (type) {
+    ExerciseSessionRecord.EXERCISE_TYPE_RUNNING -> "running"
+    ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "walking"
+    ExerciseSessionRecord.EXERCISE_TYPE_BIKING -> "cycling"
+    ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY -> "stationary_bike"
+    ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL -> "swimming_pool"
+    ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER -> "swimming_open_water"
+    ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING -> "strength_training"
+    ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING -> "stretching"
+    ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS -> "calisthenics"
+    ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING -> "weightlifting"
+    ExerciseSessionRecord.EXERCISE_TYPE_VOLLEYBALL -> "volleyball"
+    ExerciseSessionRecord.EXERCISE_TYPE_BASEBALL -> "baseball"
+    ExerciseSessionRecord.EXERCISE_TYPE_YOGA -> "yoga"
+    ExerciseSessionRecord.EXERCISE_TYPE_PILATES -> "pilates"
+    ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "hiking"
+    ExerciseSessionRecord.EXERCISE_TYPE_DANCING -> "dancing"
+    ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL -> "elliptical"
+    ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE -> "rowing_machine"
+    ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING -> "stair_climbing"
+    ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL -> "basketball"
+    ExerciseSessionRecord.EXERCISE_TYPE_SOCCER -> "football_soccer"
+    ExerciseSessionRecord.EXERCISE_TYPE_TENNIS -> "tennis"
+    ExerciseSessionRecord.EXERCISE_TYPE_BADMINTON -> "badminton"
+    ExerciseSessionRecord.EXERCISE_TYPE_TABLE_TENNIS -> "table_tennis"
+    ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> "hiit"
+    ExerciseSessionRecord.EXERCISE_TYPE_MARTIAL_ARTS -> "martial_arts"
+    ExerciseSessionRecord.EXERCISE_TYPE_BOXING -> "boxing"
+    ExerciseSessionRecord.EXERCISE_TYPE_GOLF -> "golf"
+    ExerciseSessionRecord.EXERCISE_TYPE_SKIING -> "skiing"
+    ExerciseSessionRecord.EXERCISE_TYPE_SNOWBOARDING -> "snowboarding"
+    ExerciseSessionRecord.EXERCISE_TYPE_SKATING -> "skating"
+    ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING -> "rock_climbing"
+    ExerciseSessionRecord.EXERCISE_TYPE_SURFING -> "surfing"
+    ExerciseSessionRecord.EXERCISE_TYPE_SCUBA_DIVING -> "scuba_diving"
+    ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT -> "other_workout"
+    else -> "unknown_$type"
+}

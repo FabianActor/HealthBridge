@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HealthBridge</string>
+
+    <string name="grant_health_permission">授权 Health Connect</string>
+    <string name="granted">已授权</string>
+    <string name="export_now">立即导出</string>
+
+    <string name="last_export">上次导出：%1$s</string>
+    <string name="last_export_value">%1$s %2$s，%3$d 条</string>
+    <string name="last_export_never">无</string>
+
+    <string name="health_connect_unavailable">Health Connect 不可用：Android 13 及以下请先安装 Health Connect App，Android 14 及以上请更新系统组件。修复前不会导出。</string>
+
+    <string name="guide_title">让后台任务不被省电策略杀掉</string>
+    <string name="guide_message">小米 / MIUI 上需要手动设置三处，否则定时导出会被系统停掉，文件会停在旧日期：\n\n1. 系统「应用信息 → 省电策略」设为「无限制」\n2. 允许「自启动」\n3. 关闭「后台运行管理」对本应用的限制\n\n其他品牌也建议在电池设置里允许本应用后台运行。设置一次就好，之后不会再提示。</string>
+    <string name="guide_ok">知道了</string>
+
+    <string name="export_done">已导出 %1$d 行</string>
+    <string name="export_failed">导出失败，请稍后再试</string>
+    <string name="need_health_permission">还没有 Health Connect 读取权限</string>
+    <string name="need_all_files_access">需要「所有文件访问」权限才能写入 Documents/HealthBridge</string>
+
+    <string name="rationale_title">HealthBridge 如何使用健康数据</string>
+    <string name="rationale_message">HealthBridge 只读取 Health Connect 里的睡眠、步数、心率、静息心率、活动热量、运动、体重、体脂数据，拼成当天 CSV 和 latest.json 写到手机本地 Documents/HealthBridge/，供外部应用读取。\n\n不联网、不上传、不写入 Health Connect，只读不写。</string>
+    <string name="rationale_ok">知道了</string>
+    <string name="guide_battery_ok">省电策略：已放行（无限制）</string>
+    <string name="guide_battery_not">省电策略：未放行，请按上面第 1 条改成「无限制」</string>
+    <string name="schedule_label">导出时间：%1$s 与 %2$s（点击修改）</string>
+    <string name="schedule_title">设置导出时间</string>
+    <string name="schedule_morning">早上</string>
+    <string name="schedule_evening">晚上</string>
+    <string name="schedule_save">保存</string>
+    <string name="schedule_cancel">取消</string>
+    <string name="schedule_saved">已保存，下一次导出按新时间</string>
+    <string name="schedule_same_time">早、晚两个时间不能相同</string>
+    <string name="hide_recents_label">最近任务中隐藏：%1$s（点击切换）</string>
+    <string name="hide_state_on">开</string>
+    <string name="hide_state_off">关</string>
+    <string name="hide_recents_on">已开启：多任务列表里看不到本应用，从桌面图标重新进入</string>
+    <string name="hide_recents_off">已关闭：多任务列表恢复正常</string>
+</resources>
