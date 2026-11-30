@@ -6,12 +6,16 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.SpeedRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -34,6 +38,8 @@ data class DayData(
     val restingHeartRateAt: Instant? = null,
     val restingHeartRateSource: String = "",
     val activeCalories: Double?,
+    /** OPPO 健康只写「消耗的卡路里总数」（含基础代谢），没有活动消耗这一项。 */
+    val totalCalories: Double?,
     val exercises: List<ExerciseItem>,
     val weightKg: Double?,
     val weightAt: Instant? = null,
@@ -41,10 +47,34 @@ data class DayData(
     val bodyFatPercent: Double?,
     val bodyFatAt: Instant? = null,
     val bodyFatSource: String = "",
+    /** 当天距离合计（米）；无记录时 null。 */
+    val distanceMeters: Double? = null,
+    /** 当天速度样本的平均值（米/秒）；无样本时 null。 */
+    val speedAvgMps: Double? = null,
+    /** 当天血氧的最小/平均/最大值（百分比）；无样本时 null。 */
+    val oxygenMin: Double? = null,
+    val oxygenAvg: Double? = null,
+    val oxygenMax: Double? = null,
+    /** 当天血氧原始样本，CSV 逐条写。 */
+    val oxygenPoints: List<OxygenPoint> = emptyList(),
+    /** 当天速度原始样本，CSV 逐条写。 */
+    val speedPoints: List<SpeedPoint> = emptyList(),
     val missing: MutableSet<String>,
 )
 
-data class SleepSession(val start: Instant, val end: Instant, val source: String)
+data class OxygenPoint(val at: Instant, val percent: Double, val source: String)
+
+data class SpeedPoint(val at: Instant, val mps: Double, val source: String)
+
+/** 睡眠分期片段（深睡/浅睡/REM 等）。 */
+data class SleepStageItem(val typeName: String, val start: Instant, val end: Instant)
+
+data class SleepSession(
+    val start: Instant,
+    val end: Instant,
+    val source: String,
+    val stages: List<SleepStageItem> = emptyList(),
+)
 
 data class HeartRatePoint(val at: Instant, val bpm: Long, val source: String)
 
@@ -55,6 +85,10 @@ data class ExerciseItem(
     val avgHeartRate: Long?,
     val calories: Double?,
     val source: String,
+    /** 这次运动覆盖的距离（米）；无记录时 null。 */
+    val distanceMeters: Double? = null,
+    /** 这次运动的平均速度（米/秒），由距离/时长算出；算不出时 null。 */
+    val avgSpeedMps: Double? = null,
 )
 
 data class ExportOutcome(
@@ -75,7 +109,7 @@ data class ExportOutcome(
  *   没有记录的日子不建空文件（今天除外）。
  * - 之后：从上一次 lastSyncToken 往前多看一天找受影响的日期，逐日整日重读重建，
  *   这样迟到同步的数据能补进对应日期，且整天重写天然按记录 ID 去重。
- * - 归日口径（F 已批 ③）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
+ * - 归日口径（口径 ③）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
  */
 class HealthExporter(private val context: Context) {
 
@@ -86,6 +120,10 @@ class HealthExporter(private val context: Context) {
         const val HEART = "heart_rate_avg"
         const val RESTING = "resting_heart_rate"
         const val CALORIES = "active_calories_total"
+        const val TOTAL_CALORIES = "total_calories"
+        const val DISTANCE = "distance_total"
+        const val SPEED = "speed_avg"
+        const val OXYGEN = "oxygen_saturation"
         const val EXERCISE = "exercise_type"
         const val WEIGHT = "weight"
         const val BODY_FAT = "body_fat"
@@ -97,11 +135,22 @@ class HealthExporter(private val context: Context) {
         var heart: List<HeartRateRecord> = emptyList()
         var resting: List<RestingHeartRateRecord> = emptyList()
         var calories: List<ActiveCaloriesBurnedRecord> = emptyList()
+        var totalCalories: List<TotalCaloriesBurnedRecord> = emptyList()
+        var distances: List<DistanceRecord> = emptyList()
+        var speeds: List<SpeedRecord> = emptyList()
+        var oxygen: List<OxygenSaturationRecord> = emptyList()
         var exercises: List<ExerciseSessionRecord> = emptyList()
         var weight: List<WeightRecord> = emptyList()
         var bodyFat: List<BodyFatRecord> = emptyList()
         val readFailures = linkedSetOf<String>()
     }
+
+    /** 单日的步数/消耗聚合；聚合值比逐条求和可靠（多条记录重叠时不会重复计）。 */
+    private data class DayAggregates(
+        val steps: Long?,
+        val activeCalories: Double?,
+        val totalCalories: Double?,
+    )
 
     suspend fun export(
         now: Instant = Instant.now(),
@@ -111,6 +160,13 @@ class HealthExporter(private val context: Context) {
         val today = LocalDate.ofInstant(now, zone)
         var writtenDays = 0
         var latest: Instant? = null
+
+        // 数据口径变化（v2：补总消耗）后重建全部历史文件；只跑一次
+        if (ExportStore.schemaVersion(context) < ExportStore.SCHEMA_VERSION) {
+            Log.d(TAG, "数据口径升级到 v${ExportStore.SCHEMA_VERSION}，重建历史")
+            ExportStore.setBackfillDone(context, false)
+            ExportStore.setSchemaVersion(context, ExportStore.SCHEMA_VERSION)
+        }
 
         if (!ExportStore.backfillDone(context)) {
             val start = earliestDataDate(client, zone, now) ?: today.minusDays(30)
@@ -218,7 +274,8 @@ class HealthExporter(private val context: Context) {
         var date = LocalDate.ofInstant(start, zone)
         val lastDate = LocalDate.ofInstant(end, zone)
         while (!date.isAfter(lastDate)) {
-            buildDay(date, bundle, zone, end)?.let { out[date] = it }
+            val agg = aggregateDay(client, date, zone, end)
+            buildDay(date, bundle, zone, end, agg)?.let { out[date] = it }
             date = date.plusDays(1)
         }
         return out
@@ -233,7 +290,41 @@ class HealthExporter(private val context: Context) {
         val dayStart = date.atStartOfDay(zone).toInstant()
         val dayEnd = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), now)
         val bundle = readBundle(client, dayStart.minus(1, ChronoUnit.DAYS), dayEnd)
-        return buildDay(date, bundle, zone, dayEnd) ?: emptyDay(date, bundle.readFailures)
+        val agg = aggregateDay(client, date, zone, now)
+        return buildDay(date, bundle, zone, dayEnd, agg) ?: emptyDay(date, bundle.readFailures)
+    }
+
+    private suspend fun aggregateDay(
+        client: HealthConnectClient,
+        date: LocalDate,
+        zone: ZoneId,
+        windowEnd: Instant,
+    ): DayAggregates? {
+        val start = date.atStartOfDay(zone).toInstant()
+        val end = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), windowEnd)
+        if (!start.isBefore(end)) return null
+        return try {
+            val agg = client.aggregate(
+                AggregateRequest(
+                    metrics = setOf(
+                        StepsRecord.COUNT_TOTAL,
+                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                        TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+                    ),
+                    timeRangeFilter = TimeRangeFilter.between(start, end),
+                )
+            )
+            DayAggregates(
+                steps = agg[StepsRecord.COUNT_TOTAL]?.takeIf { it > 0 },
+                activeCalories = agg[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]
+                    ?.inKilocalories?.takeIf { it > 0 },
+                totalCalories = agg[TotalCaloriesBurnedRecord.ENERGY_TOTAL]
+                    ?.inKilocalories?.takeIf { it > 0 },
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "聚合 $date 失败：${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
     }
 
     private fun emptyDay(date: LocalDate, failures: Set<String>): DayData = DayData(
@@ -243,18 +334,21 @@ class HealthExporter(private val context: Context) {
         heartRate = emptyList(),
         restingHeartRate = null,
         activeCalories = null,
+        totalCalories = null,
         exercises = emptyList(),
         weightKg = null,
         bodyFatPercent = null,
-        missing = (failures + listOf(SLEEP, STEPS, HEART, RESTING, CALORIES, EXERCISE, WEIGHT, BODY_FAT)).toMutableSet(),
+        missing = (failures + listOf(SLEEP, STEPS, HEART, RESTING, CALORIES, TOTAL_CALORIES, DISTANCE, SPEED, OXYGEN, EXERCISE, WEIGHT, BODY_FAT)).toMutableSet(),
     )
 
-    /** 把一段窗口的原始记录归到某一天；整天没有任何记录时返回 null（不建空文件）。 */
+    /** 把一段窗口的原始记录归到某一天；整天没有任何记录时返回 null（不建空文件）。
+     *  有聚合结果时步数/消耗优先用聚合值（重叠记录不会重复计）。 */
     private fun buildDay(
         date: LocalDate,
         b: Bundle,
         zone: ZoneId,
         windowEnd: Instant,
+        agg: DayAggregates? = null,
     ): DayData? {
         val dayStart = date.atStartOfDay(zone).toInstant()
         val dayEnd = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), windowEnd)
@@ -262,17 +356,42 @@ class HealthExporter(private val context: Context) {
 
         fun inWindow(time: Instant) = time >= dayStart && time < dayEnd
 
+        // HC 对 30 天以前只给一个兜底聚合值（实测恒为 1564.5 kcal），原始记录一条都读不到。
+        // 这种"只有聚合值、没有原始记录"的日子不建文件，免得写出假数据。
+        val hasRawRecord = b.sleep.any { inWindow(it.endTime) } ||
+            b.steps.any { inWindow(it.endTime) } ||
+            b.heart.any { rec -> rec.samples.any { inWindow(it.time) } } ||
+            b.resting.any { inWindow(it.time) } ||
+            b.calories.any { inWindow(it.endTime) } ||
+            b.totalCalories.any { inWindow(it.endTime) } ||
+            b.distances.any { inWindow(it.endTime) } ||
+            b.speeds.any { rec -> rec.samples.any { inWindow(it.time) } } ||
+            b.oxygen.any { inWindow(it.time) } ||
+            b.exercises.any { inWindow(it.endTime) } ||
+            b.weight.any { inWindow(it.time) } ||
+            b.bodyFat.any { inWindow(it.time) }
+        if (!hasRawRecord) return null
+
         val sleep = b.sleep
             .distinctBy { it.metadata.id }
             .filter { inWindow(it.endTime) && it.endTime >= it.startTime }
             .sortedBy { it.startTime }
-            .map { SleepSession(it.startTime, it.endTime, it.metadata.dataOrigin.packageName) }
+            .map { rec ->
+                SleepSession(
+                    start = rec.startTime,
+                    end = rec.endTime,
+                    source = rec.metadata.dataOrigin.packageName,
+                    stages = rec.stages
+                        .filter { it.endTime > it.startTime }
+                        .map { st -> SleepStageItem(stageName(st.stage), st.startTime, st.endTime) },
+                )
+            }
 
         val stepRecords = b.steps
             .distinctBy { it.metadata.id }
             .filter { inWindow(it.endTime) }
             .distinctBy { listOf(it.startTime, it.endTime, it.count, it.metadata.dataOrigin.packageName) }
-        val stepsTotal = stepRecords.takeIf { it.isNotEmpty() }?.sumOf { it.count }
+        val stepsTotal = agg?.steps ?: stepRecords.takeIf { it.isNotEmpty() }?.sumOf { it.count }
 
         val hr = b.heart
             .distinctBy { it.metadata.id }
@@ -294,7 +413,54 @@ class HealthExporter(private val context: Context) {
             .distinctBy { it.metadata.id }
             .filter { inWindow(it.endTime) }
             .distinctBy { listOf(it.startTime, it.endTime, it.energy.inKilocalories, it.metadata.dataOrigin.packageName) }
-        val calories = calorieRecords.takeIf { it.isNotEmpty() }?.sumOf { it.energy.inKilocalories }
+        val calories = agg?.activeCalories
+            ?: calorieRecords.takeIf { it.isNotEmpty() }?.sumOf { it.energy.inKilocalories }
+
+        val totalCalorieRecords = b.totalCalories
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.endTime) }
+            .distinctBy { listOf(it.startTime, it.endTime, it.energy.inKilocalories, it.metadata.dataOrigin.packageName) }
+        val totalCalories = agg?.totalCalories
+            ?: totalCalorieRecords
+                .takeIf { it.isNotEmpty() }
+                ?.sumOf { it.energy.inKilocalories }
+                ?.takeIf { it > 0.0 }
+
+        val distanceRecords = b.distances
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.endTime) }
+            .distinctBy { listOf(it.startTime, it.endTime, it.distance.inMeters, it.metadata.dataOrigin.packageName) }
+        val distanceMeters = distanceRecords
+            .takeIf { it.isNotEmpty() }
+            ?.sumOf { it.distance.inMeters }
+            ?.takeIf { it > 0.0 }
+
+        // 速度样本：时间 + 米/秒；同一时刻同值的重复样本按内容去重。
+        val speedPoints = b.speeds
+            .distinctBy { it.metadata.id }
+            .flatMap { rec ->
+                rec.samples
+                    .filter { inWindow(it.time) }
+                    .map { SpeedPoint(it.time, it.speed.inMetersPerSecond, rec.metadata.dataOrigin.packageName) }
+            }
+            .distinctBy { listOf(it.at, it.mps, it.source) }
+            .sortedBy { it.at }
+        val speedAvgMps = speedPoints
+            .takeIf { it.isNotEmpty() }
+            ?.map { it.mps }
+            ?.average()
+
+        // 血氧是瞬时记录，按样本取最小值/平均值/最大值。
+        val oxygenPoints = b.oxygen
+            .distinctBy { it.metadata.id }
+            .filter { inWindow(it.time) }
+            .map { OxygenPoint(it.time, it.percentage.value, it.metadata.dataOrigin.packageName) }
+            .distinctBy { listOf(it.at, it.percent, it.source) }
+            .sortedBy { it.at }
+        val oxygenValues = oxygenPoints.map { it.percent }
+        val oxygenMin = oxygenValues.minOrNull()
+        val oxygenAvg = oxygenValues.takeIf { it.isNotEmpty() }?.average()
+        val oxygenMax = oxygenValues.maxOrNull()
 
         val exerciseRecords = b.exercises
             .distinctBy { it.metadata.id }
@@ -310,6 +476,11 @@ class HealthExporter(private val context: Context) {
                 .filter { it.endTime > rec.startTime && it.startTime < rec.endTime }
                 .sumOf { it.energy.inKilocalories }
                 .takeIf { it > 0.0 }
+            val exDistance = distanceRecords
+                .filter { it.endTime > rec.startTime && it.startTime < rec.endTime }
+                .sumOf { it.distance.inMeters }
+                .takeIf { it > 0.0 }
+            val exSeconds = ChronoUnit.SECONDS.between(rec.startTime, rec.endTime).toDouble()
             ExerciseItem(
                 start = rec.startTime,
                 end = rec.endTime,
@@ -317,6 +488,8 @@ class HealthExporter(private val context: Context) {
                 avgHeartRate = avg,
                 calories = kcal,
                 source = rec.metadata.dataOrigin.packageName,
+                distanceMeters = exDistance,
+                avgSpeedMps = exDistance?.takeIf { exSeconds > 0 }?.div(exSeconds),
             )
         }
 
@@ -330,18 +503,23 @@ class HealthExporter(private val context: Context) {
             .filter { inWindow(it.time) }
             .maxByOrNull { it.time }
 
-        val hasAny = sleep.isNotEmpty() || stepRecords.isNotEmpty() || hr.isNotEmpty() ||
-            restingRecord != null || calorieRecords.isNotEmpty() || exercises.isNotEmpty() ||
-            weightRecord != null || bodyFatRecord != null
+        val hasAny = sleep.isNotEmpty() || stepsTotal != null || hr.isNotEmpty() ||
+            restingRecord != null || calories != null || totalCalories != null ||
+            distanceMeters != null || speedPoints.isNotEmpty() || oxygenPoints.isNotEmpty() ||
+            exercises.isNotEmpty() || weightRecord != null || bodyFatRecord != null
         if (!hasAny) return null
 
         val missing = linkedSetOf<String>().apply {
             addAll(b.readFailures)
             if (sleep.isEmpty()) add(SLEEP)
-            if (stepRecords.isEmpty()) add(STEPS)
+            if (stepsTotal == null) add(STEPS)
             if (hr.isEmpty()) add(HEART)
             if (restingRecord == null) add(RESTING)
-            if (calorieRecords.isEmpty()) add(CALORIES)
+            if (calories == null) add(CALORIES)
+            if (totalCalories == null) add(TOTAL_CALORIES)
+            if (distanceMeters == null) add(DISTANCE)
+            if (speedPoints.isEmpty()) add(SPEED)
+            if (oxygenValues.isEmpty()) add(OXYGEN)
             if (exercises.isEmpty()) add(EXERCISE)
             if (weightRecord == null) add(WEIGHT)
             if (bodyFatRecord == null) add(BODY_FAT)
@@ -356,6 +534,7 @@ class HealthExporter(private val context: Context) {
             restingHeartRateAt = restingRecord?.time,
             restingHeartRateSource = restingRecord?.metadata?.dataOrigin?.packageName ?: "",
             activeCalories = calories,
+            totalCalories = totalCalories,
             exercises = exercises,
             weightKg = weightRecord?.weight?.inKilograms,
             weightAt = weightRecord?.time,
@@ -363,6 +542,13 @@ class HealthExporter(private val context: Context) {
             bodyFatPercent = bodyFatRecord?.percentage?.value,
             bodyFatAt = bodyFatRecord?.time,
             bodyFatSource = bodyFatRecord?.metadata?.dataOrigin?.packageName ?: "",
+            distanceMeters = distanceMeters,
+            speedAvgMps = speedAvgMps,
+            oxygenMin = oxygenMin,
+            oxygenAvg = oxygenAvg,
+            oxygenMax = oxygenMax,
+            oxygenPoints = oxygenPoints,
+            speedPoints = speedPoints,
             missing = missing,
         )
     }
@@ -378,6 +564,10 @@ class HealthExporter(private val context: Context) {
         b.heart = read(HeartRateRecord::class, client, start, end, HEART, b.readFailures)
         b.resting = read(RestingHeartRateRecord::class, client, start, end, RESTING, b.readFailures)
         b.calories = read(ActiveCaloriesBurnedRecord::class, client, start, end, CALORIES, b.readFailures)
+        b.totalCalories = read(TotalCaloriesBurnedRecord::class, client, start, end, TOTAL_CALORIES, b.readFailures)
+        b.distances = read(DistanceRecord::class, client, start, end, DISTANCE, b.readFailures)
+        b.speeds = read(SpeedRecord::class, client, start, end, SPEED, b.readFailures)
+        b.oxygen = read(OxygenSaturationRecord::class, client, start, end, OXYGEN, b.readFailures)
         b.exercises = read(ExerciseSessionRecord::class, client, start, end, EXERCISE, b.readFailures)
         b.weight = read(WeightRecord::class, client, start, end, WEIGHT, b.readFailures)
         b.bodyFat = read(BodyFatRecord::class, client, start, end, BODY_FAT, b.readFailures)
@@ -442,11 +632,29 @@ class HealthExporter(private val context: Context) {
             csv.row(date, local(session.start).format(timeFmt), "sleep_start", local(session.start).format(timeFmt), "", session.source)
             csv.row(date, wake.format(timeFmt), "sleep_end", wake.format(timeFmt), "", session.source)
             csv.row(date, local(session.start).format(timeFmt), "sleep_duration", minutes.toString(), "min", session.source)
+            for (stage in session.stages) {
+                val start = local(stage.start)
+                val stageMinutes = ChronoUnit.MINUTES.between(stage.start, stage.end)
+                csv.row(date, start.format(timeFmt), "sleep_stage", stage.typeName, "", session.source)
+                csv.row(date, start.format(timeFmt), "sleep_stage_duration", stageMinutes.toString(), "min", session.source)
+            }
         }
 
         for (point in day.heartRate) {
             val t = local(point.at)
             csv.row(t.toLocalDate().toString(), t.format(timeFmt), "heart_rate", point.bpm.toString(), "bpm", point.source)
+        }
+
+        // 血氧是瞬时样本，逐条写。
+        for (point in day.oxygenPoints) {
+            val t = local(point.at)
+            csv.row(t.toLocalDate().toString(), t.format(timeFmt), "oxygen_saturation", fmt1(point.percent), "%", point.source)
+        }
+
+        // 速度样本，逐条写。
+        for (point in day.speedPoints) {
+            val t = local(point.at)
+            csv.row(t.toLocalDate().toString(), t.format(timeFmt), "speed", fmt2(point.mps), "m/s", point.source)
         }
 
         day.restingHeartRate?.let { bpm ->
@@ -466,6 +674,12 @@ class HealthExporter(private val context: Context) {
             ex.calories?.let {
                 csv.row(date, local(ex.start).format(timeFmt), "exercise_calories", fmt1(it), "kcal", ex.source)
             }
+            ex.distanceMeters?.let {
+                csv.row(date, local(ex.start).format(timeFmt), "exercise_distance", fmt1(it), "m", ex.source)
+            }
+            ex.avgSpeedMps?.let {
+                csv.row(date, local(ex.start).format(timeFmt), "exercise_avg_speed", fmt2(it), "m/s", ex.source)
+            }
         }
 
         day.weightKg?.let { kg ->
@@ -474,6 +688,29 @@ class HealthExporter(private val context: Context) {
         day.bodyFatPercent?.let { pct ->
             csv.row(day.date.toString(), "00:00:00", "body_fat", fmt1(pct), "%", day.bodyFatSource)
         }
+        day.stepsTotal?.let { steps ->
+            // 当日累计类统一 00:00:00（10.5）；规格 5.6 的 steps_total
+            csv.row(day.date.toString(), "00:00:00", "steps_total", steps.toString(), "count", "")
+        }
+        day.totalCalories?.let { kcal ->
+            // 当日累计类统一 00:00:00（10.5）；OPPO 只给总消耗
+            csv.row(day.date.toString(), "00:00:00", "total_calories", fmt1(kcal), "kcal", "")
+        }
+        day.distanceMeters?.let { meters ->
+            // 当日累计类统一 00:00:00（10.5）
+            csv.row(day.date.toString(), "00:00:00", "distance_total", fmt1(meters), "m", "")
+        }
+        day.speedAvgMps?.let { mps ->
+            csv.row(day.date.toString(), "00:00:00", "speed_avg", fmt2(mps), "m/s", "")
+        }
+        day.oxygenMin?.let { csv.row(day.date.toString(), "00:00:00", "oxygen_saturation_min", fmt1(it), "%", "") }
+        day.oxygenAvg?.let { csv.row(day.date.toString(), "00:00:00", "oxygen_saturation_avg", fmt1(it), "%", "") }
+        day.oxygenMax?.let { csv.row(day.date.toString(), "00:00:00", "oxygen_saturation_max", fmt1(it), "%", "") }
+    }
+
+    private fun fmt2(value: Double): String {
+        val rounded = Math.round(value * 100.0) / 100.0
+        return if (rounded == Math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
     }
 
     private fun fmt1(value: Double): String {
@@ -537,4 +774,16 @@ internal fun exerciseTypeName(type: Int): String = when (type) {
     ExerciseSessionRecord.EXERCISE_TYPE_SCUBA_DIVING -> "scuba_diving"
     ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT -> "other_workout"
     else -> "unknown_$type"
+}
+
+/** 睡眠分期：HC 的整数常量转成可读名字。 */
+internal fun stageName(stage: Int): String = when (stage) {
+    SleepSessionRecord.STAGE_TYPE_AWAKE -> "awake"
+    SleepSessionRecord.STAGE_TYPE_SLEEPING -> "sleeping"
+    SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> "out_of_bed"
+    SleepSessionRecord.STAGE_TYPE_LIGHT -> "light"
+    SleepSessionRecord.STAGE_TYPE_DEEP -> "deep"
+    SleepSessionRecord.STAGE_TYPE_REM -> "rem"
+    SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> "awake_in_bed"
+    else -> "unknown"
 }

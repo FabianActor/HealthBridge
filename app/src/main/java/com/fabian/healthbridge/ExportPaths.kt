@@ -9,7 +9,7 @@ import java.nio.file.StandardCopyOption
 /**
  * 导出目录与原子写。
  *
- * 导出目录放在公共存储 Documents/HealthBridge/（第三方应用可读手机公共存储
+ * 2026-11-30 起按需求方改动清单换到公共存储 Documents/HealthBridge/（Today 实测能读手机公共存储
  * 根目录下的 Documents）。仍走 MANAGE_EXTERNAL_STORAGE（5.9 的 A 方案），因为 tmp → fsync → rename
  * 要求临时文件和目标文件同一文件系统，MediaStore 做不到原子覆盖。
  */

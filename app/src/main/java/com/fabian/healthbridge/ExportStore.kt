@@ -20,6 +20,11 @@ object ExportStore {
     private const val KEY_EVENING = "exportEveningMinute"
     private const val KEY_APPLIED = "exportTimesApplied"
     private const val KEY_SCHEDULE_ENABLED = "scheduleEnabled"
+    private const val KEY_SCHEMA = "dataSchemaVersion"
+
+    /** 导出数据口径版本；升到 8：修正运动平均速度的单位（m/s），
+     *  latest.json 的睡眠分期改为按类型汇总，回填最近 30 天。 */
+    const val SCHEMA_VERSION = 8
 
     data class Snapshot(
         val lastSyncToken: String?,
@@ -65,7 +70,13 @@ object ExportStore {
         prefs(context).edit().putBoolean(KEY_BACKFILL_DONE, done).apply()
     }
 
-    /** 默认 08:30 与 22:45（F 2026-11-30 定），用户可在界面上改。 */
+    fun schemaVersion(context: Context): Int = prefs(context).getInt(KEY_SCHEMA, 0)
+
+    fun setSchemaVersion(context: Context, version: Int) {
+        prefs(context).edit().putInt(KEY_SCHEMA, version).apply()
+    }
+
+    /** 默认 08:30 与 22:45（需求方要求），用户可在界面上改。 */
     val DEFAULT_MORNING: LocalTime = LocalTime.of(8, 30)
     val DEFAULT_EVENING: LocalTime = LocalTime.of(22, 45)
 

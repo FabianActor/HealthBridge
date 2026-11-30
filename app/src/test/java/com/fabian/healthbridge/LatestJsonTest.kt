@@ -24,6 +24,13 @@ class LatestJsonTest {
                     instant("2026-11-28T23:40:00+08:00"),
                     instant("2026-11-29T06:32:00+08:00"),
                     "com.xiaomi.health",
+                    stages = listOf(
+                        SleepStageItem(
+                            "deep",
+                            instant("2026-11-28T23:40:00+08:00"),
+                            instant("2026-11-29T01:15:00+08:00"),
+                        ),
+                    ),
                 )
             ),
             stepsTotal = 8342L,
@@ -34,6 +41,7 @@ class LatestJsonTest {
             ),
             restingHeartRate = 58L,
             activeCalories = 512.0,
+            totalCalories = null,
             exercises = listOf(
                 ExerciseItem(
                     start = instant("2026-11-29T07:10:00+08:00"),
@@ -42,10 +50,17 @@ class LatestJsonTest {
                     avgHeartRate = 142L,
                     calories = 386.0,
                     source = "com.xiaomi.health",
+                    distanceMeters = 4800.0,
+                    avgSpeedMps = 7.5,
                 )
             ),
             weightKg = 68.4,
             bodyFatPercent = 18.2,
+            distanceMeters = 5230.5,
+            speedAvgMps = 2.45,
+            oxygenMin = 94.0,
+            oxygenAvg = 96.0,
+            oxygenMax = 98.0,
             missing = linkedSetOf(),
         )
 
@@ -59,14 +74,18 @@ class LatestJsonTest {
               "missing": [],
               "sleep": {
                 "totalMinutes": 412,
-                "sessions": [{"start": "2026-11-28T23:40:00+08:00", "end": "2026-11-29T06:32:00+08:00"}]
+                "sessions": [{"start": "2026-11-28T23:40:00+08:00", "end": "2026-11-29T06:32:00+08:00", "stages": {"deep": 95}}]
               },
               "steps": 8342,
+              "distanceMeters": 5230.5,
+              "speedAvgMps": 2.45,
+              "oxygenSaturation": {"min": 94, "avg": 96, "max": 98},
               "heartRate": {"min": 52, "avg": 82, "max": 133},
               "restingHeartRate": 58,
               "activeCalories": 512,
+              "totalCalories": null,
               "exercises": [
-                {"type": "running", "start": "2026-11-29T07:10:00+08:00", "durationMinutes": 38, "avgHeartRate": 142, "calories": 386}
+                {"type": "running", "start": "2026-11-29T07:10:00+08:00", "durationMinutes": 38, "avgHeartRate": 142, "calories": 386, "distanceMeters": 4800, "avgSpeedMps": 7.5}
               ],
               "weightKg": 68.4,
               "bodyFatPercent": 18.2
@@ -88,7 +107,8 @@ class LatestJsonTest {
     fun emptyDay_usesNullsAndMissingMetrics() {
         val missingNames = listOf(
             "sleep_duration", "steps_total", "heart_rate_avg", "resting_heart_rate",
-            "active_calories_total", "exercise_type", "weight", "body_fat",
+            "active_calories_total", "distance_total", "speed_avg", "oxygen_saturation",
+            "exercise_type", "weight", "body_fat",
         )
         val day = DayData(
             date = LocalDate.of(2026, 11, 29),
@@ -97,6 +117,7 @@ class LatestJsonTest {
             heartRate = emptyList(),
             restingHeartRate = null,
             activeCalories = null,
+            totalCalories = null,
             exercises = emptyList(),
             weightKg = null,
             bodyFatPercent = null,
@@ -113,12 +134,16 @@ class LatestJsonTest {
               "date": "2026-11-29",
               "lastSyncToken": null,
               "recordCount": 0,
-              "missing": ["sleep_duration", "steps_total", "heart_rate_avg", "resting_heart_rate", "active_calories_total", "exercise_type", "weight", "body_fat"],
+              "missing": ["sleep_duration", "steps_total", "heart_rate_avg", "resting_heart_rate", "active_calories_total", "distance_total", "speed_avg", "oxygen_saturation", "exercise_type", "weight", "body_fat"],
               "sleep": null,
               "steps": null,
+              "distanceMeters": null,
+              "speedAvgMps": null,
+              "oxygenSaturation": null,
               "heartRate": null,
               "restingHeartRate": null,
               "activeCalories": null,
+              "totalCalories": null,
               "exercises": [],
               "weightKg": null,
               "bodyFatPercent": null
@@ -138,6 +163,7 @@ class LatestJsonTest {
             heartRate = emptyList(),
             restingHeartRate = null,
             activeCalories = null,
+            totalCalories = null,
             exercises = emptyList(),
             weightKg = null,
             bodyFatPercent = null,

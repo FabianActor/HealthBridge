@@ -10,7 +10,7 @@ import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
 /**
- * 6.1：每天两次，默认 08:30 与 22:45（F 2026-11-30 定），用户可在界面上改。
+ * 6.1：每天两次，默认 08:30 与 22:45（需求方要求），用户可在界面上改。
  * 两次各是一个独立的 24 小时周期任务，唯一名固定；时间改了就把两个任务重排。
  */
 object ExportScheduler {

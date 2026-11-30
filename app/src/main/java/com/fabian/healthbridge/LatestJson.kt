@@ -6,7 +6,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 /**
- * 生成 `latest.json`（字段与顺序固定）。
+ * 生成 `latest.json`（规格 5.7 的字段，顺序固定）。
  *
  * 纯 Kotlin、不依赖 org.json：字段顺序和数字格式都由这里定死，
  * 同一天重导两次除 `generatedAt` 外逐字节一致（5.9）。
@@ -42,12 +42,38 @@ internal object LatestJson {
             day.sleep.forEachIndexed { index, session ->
                 if (index > 0) sb.append(", ")
                 sb.append("{\"start\": ").append(quote(TS.format(session.start.atZone(zone))))
-                    .append(", \"end\": ").append(quote(TS.format(session.end.atZone(zone)))).append("}")
+                    .append(", \"end\": ").append(quote(TS.format(session.end.atZone(zone))))
+                    .append(", \"stages\": {")
+                val stageMinutes = linkedMapOf<String, Long>()
+                for (stage in session.stages) {
+                    val minutes = ChronoUnit.MINUTES.between(stage.start, stage.end)
+                    stageMinutes[stage.typeName] = (stageMinutes[stage.typeName] ?: 0L) + minutes
+                }
+                val order = listOf("deep", "light", "rem", "awake", "out_of_bed", "sleeping", "awake_in_bed", "unknown")
+                var first = true
+                for (name in order + stageMinutes.keys.filter { it !in order }) {
+                    val minutes = stageMinutes[name] ?: continue
+                    if (!first) sb.append(", ")
+                    first = false
+                    sb.append(quote(name)).append(": ").append(minutes)
+                }
+                sb.append("}}")
             }
             sb.append("]\n  },\n")
         }
 
         field(sb, "steps", day.stepsTotal?.toString() ?: "null", last = false)
+        field(sb, "distanceMeters", day.distanceMeters?.let(::num1) ?: "null", last = false)
+        field(sb, "speedAvgMps", day.speedAvgMps?.let(::num2) ?: "null", last = false)
+
+        // oxygenSaturation：没有样本时整体 null
+        if (day.oxygenMin == null || day.oxygenAvg == null || day.oxygenMax == null) {
+            field(sb, "oxygenSaturation", "null", last = false)
+        } else {
+            sb.append("  \"oxygenSaturation\": {\"min\": ").append(num1(day.oxygenMin))
+                .append(", \"avg\": ").append(num1(day.oxygenAvg))
+                .append(", \"max\": ").append(num1(day.oxygenMax)).append("},\n")
+        }
 
         // heartRate：没有样本时整体 null（5.8）
         if (day.heartRate.isEmpty()) {
@@ -61,6 +87,7 @@ internal object LatestJson {
 
         field(sb, "restingHeartRate", day.restingHeartRate?.toString() ?: "null", last = false)
         field(sb, "activeCalories", day.activeCalories?.let(::num1) ?: "null", last = false)
+        field(sb, "totalCalories", day.totalCalories?.let(::num1) ?: "null", last = false)
 
         // exercises
         if (day.exercises.isEmpty()) {
@@ -74,6 +101,8 @@ internal object LatestJson {
                     .append(", \"durationMinutes\": ").append(minutes)
                     .append(", \"avgHeartRate\": ").append(ex.avgHeartRate?.toString() ?: "null")
                     .append(", \"calories\": ").append(ex.calories?.let(::num1) ?: "null")
+                    .append(", \"distanceMeters\": ").append(ex.distanceMeters?.let(::num1) ?: "null")
+                    .append(", \"avgSpeedMps\": ").append(ex.avgSpeedMps?.let(::num2) ?: "null")
                     .append("}")
                 if (index < day.exercises.lastIndex) sb.append(",")
                 sb.append("\n")
@@ -98,6 +127,11 @@ internal object LatestJson {
 
     private fun num1(value: Double): String {
         val rounded = Math.round(value * 10.0) / 10.0
+        return if (rounded == Math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
+    }
+
+    private fun num2(value: Double): String {
+        val rounded = Math.round(value * 100.0) / 100.0
         return if (rounded == Math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
     }
 

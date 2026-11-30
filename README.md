@@ -62,6 +62,8 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 | 权限 | 来源 | 说明 |
 | --- | --- | --- |
 | `health.READ_SLEEP`、`READ_STEPS`、`READ_HEART_RATE`、`READ_RESTING_HEART_RATE`、`READ_ACTIVE_CALORIES_BURNED`、`READ_EXERCISE`、`READ_WEIGHT`、`READ_BODY_FAT` | 只读需求 | 全部在 `AndroidManifest.xml` 显式声明 |
+| `health.READ_TOTAL_CALORIES_BURNED` | 只读补充 | 部分健康软件只写「消耗的卡路里总数」，不写活动消耗记录；不加这条当日总消耗会一直为空 |
+| `health.READ_DISTANCE`、`READ_SPEED`、`READ_OXYGEN_SATURATION` | 只读补充 | Health Connect 里可见、但常规字段表未列的三类；仍是只读 |
 | `health.READ_HEALTH_DATA_IN_BACKGROUND` | 只读补充 | 后台 WorkManager 周期任务读取 Health Connect 必需；仍是只读 |
 | `MANAGE_EXTERNAL_STORAGE` | 原子写需求 | 为在公共目录下直接写临时文件并原子 rename；用 MediaStore 无法原子覆盖 |
 | `WAKE_LOCK`、`ACCESS_NETWORK_STATE`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE` | WorkManager 库自带 | 非本项目主动申请；其中 `RECEIVE_BOOT_COMPLETED` 承担重启后恢复，`ACCESS_NETWORK_STATE`/`FOREGROUND_SERVICE` 目前未使用 |
@@ -72,7 +74,7 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 ## 4. 输出格式约定
 
 - CSV 表头固定：`date,time,metric,value,unit,source`；UTF-8 无 BOM，行尾 LF，数值小数点用 `.`。
-- **`time` 列**：当日累计类字段（`steps_total`、`heart_rate_min`、`heart_rate_avg`、`heart_rate_max`、`resting_heart_rate`、`active_calories_total`、`weight`、`body_fat`）一律填 `00:00:00`；睡眠与训练类字段填各自的真实开始时间。选 `00:00:00` 是为了同一天重复导出时除 `generatedAt` 外逐字节一致。
+- **`time` 列**：当日累计类字段（`steps_total`、`resting_heart_rate`、`total_calories`、`distance_total`、`speed_avg`、`oxygen_saturation_min/avg/max`、`weight`、`body_fat`）一律填 `00:00:00`；睡眠、训练与逐样本类字段（`heart_rate`、`oxygen_saturation`、`speed`、`sleep_stage*`）填各自的真实时间。选 `00:00:00` 是为了同一天重复导出时除 `generatedAt` 外逐字节一致。
 - 跨零点的记录按醒来日期归档，不回头重写历史日期的文件。
 - **目录**：`/storage/emulated/0/Documents/HealthBridge/`（`Environment.DIRECTORY_DOCUMENTS`）。App 私有目录 `/Android/data/` 第三方应用读不到，公共 `Documents` 已验证可读。
 - **回填与增量**：首次运行回填 HC 里现有的全部历史（按年探测起点）；之后每次从 `lastSyncToken` 往前 1 天补缺口，整日重读重建，内容没变的文件不落盘（历史文件 mtime 不变）。
@@ -80,16 +82,16 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 
 ## 5. 导出实现
 
-- **CSV 内容**：一行一条原始记录。睡眠按会话写 `sleep_start` / `sleep_end` / `sleep_duration` 三行，训练按会话写 `exercise_type` / `exercise_duration` / `exercise_avg_heart_rate` / `exercise_calories`，心率按样本逐行，静息心率、体重、体脂每天一行。当日累计类（`steps_total`、`heart_rate_min/avg/max`、`active_calories_total`）只进 `latest.json`，不在 CSV 里重复。
+- **CSV 内容**：一行一条原始记录。睡眠按会话写 `sleep_start` / `sleep_end` / `sleep_duration` 三行，并按 HC 的睡眠分期逐段写 `sleep_stage`（deep/light/rem/awake…）与 `sleep_stage_duration`（min）；训练按会话写 `exercise_type` / `exercise_duration` / `exercise_avg_heart_rate` / `exercise_calories`，有距离/速度时再写 `exercise_distance`（m）与 `exercise_avg_speed`（m/s）；心率按样本逐行，血氧按样本写 `oxygen_saturation`（%），速度按 HC 速度样本写 `speed`（m/s）；静息心率、体重、体脂、步数、当日总消耗、当日距离、当日平均速度、血氧日统计（`oxygen_saturation_min/avg/max`）每天 `00:00:00` 一行。`heart_rate_min/avg/max`、`active_calories_total` 只进 `latest.json`（心率低/均/高可从逐样本现算）。
 - **原子写**：`ExportPaths.atomicWrite` 写 `health-YYYY-MM-DD.csv.tmp` → `flush` + `fd.sync()` → `Files.move(..., ATOMIC_MOVE)` 覆盖目标；任一步失败删 tmp，旧文件保持完整。
 - **`recordCount`**：CSV 数据行数（不含表头）。
 - **`lastSyncToken`**：本次写入的数据里时间最晚的那条记录的开始/结束时刻，ISO8601 带时区（如 `2026-11-29T06:32:00+08:00`）；当天没有任何记录时为 `null`。取数据时间而不是导出时刻，是为了「同一天重导两次除 `generatedAt` 外逐字节一致」。
 - **落盘**：`lastSyncToken`、`lastSyncDate`、`lastExportAt` 存 SharedPreferences（`ExportStore`），主界面「上次导出」直接读它。
 - **周期任务**：两个 `PeriodicWorkRequest`，默认每天 **08:30** 与 **22:45** 各跑一次，唯一名 `healthbridge.export.morning` / `.evening`。首次延迟用 `ExportScheduler.delayUntil` 对齐到下一个时间点；`ExportStore` 记录已排程的时间签名，用户改时间后只重排一次，不会每次启动都重置。`ExportWorker` 在 HC 不可用 / 无读取权限 / 无所有文件访问权限时安静跳过。
 - **定时任务开关**：主界面「定时任务：开/关（点击切换）」。关掉时 `ExportScheduler.cancelAll` 取消两条周期任务，`ExportStore` 落 `scheduleEnabled=false`，Worker 入口也会再判一次；立即导出不受影响。开发版（`IS_DEV=true`）默认关，方便和正式版共用一个输出目录时手动控制谁在跑。
-- **回填**：`HealthExporter.export` 首次跑从 2018 起逐年探测 HC 最早有步数的那天，再按月读取全部历史，每天一份 CSV；实测回填 30 多天，约 3 秒。
+- **回填**：`HealthExporter.export` 首次跑从 2018 起逐年探测 HC 最早有步数的那天，再按月读取全部历史，每天一份 CSV；实测回填 30 多天，约 3 秒。受 HC 的 30 天读取窗口限制，能导出的最早日期取决于首次授权时间，更早的日期不会有原始记录。
 - **增量**：之后每次从 `lastSyncToken` 减 1 天开始读，找出有记录的日期，整日重读重建；今天无论有没有数据都写一份。
-- **`latest.json`**：字段与顺序固定为 `schemaVersion`、`generatedAt`、`date`、`lastSyncToken`、`recordCount`、`missing`、`sleep`、`steps`、`heartRate`、`restingHeartRate`、`activeCalories`、`exercises`、`weightKg`、`bodyFatPercent`，由 `LatestJson` 手写拼接（不依赖 `org.json`，保证 JVM 单测可跑、字节稳定）。缺失项置 `null` 并写进 `missing`，元素用 metric 名（如 `steps_total`、`heart_rate_avg`、`exercise_type`）。`sleep` 无数据整体为 `null`，有数据时 `{"totalMinutes":…,"sessions":[…]}`。`latest.json` 同样走 tmp→fsync→rename。
+- **`latest.json`**：字段与顺序固定为 `schemaVersion`、`generatedAt`、`date`、`lastSyncToken`、`recordCount`、`missing`、`sleep`、`steps`、`distanceMeters`、`speedAvgMps`、`oxygenSaturation`、`heartRate`、`restingHeartRate`、`activeCalories`、`totalCalories`、`exercises`、`weightKg`、`bodyFatPercent`，由 `LatestJson` 手写拼接（不依赖 `org.json`，保证 JVM 单测可跑、字节稳定）。缺失项置 `null` 并写进 `missing`，元素用 metric 名（如 `steps_total`、`distance_total`、`oxygen_saturation`）。`sleep` 无数据整体为 `null`，有数据时 `{"totalMinutes":…,"sessions":[…]}`，会话内 `stages` 按类型汇总分钟数；`oxygenSaturation` 为 `{"min","avg","max"}`；运动项含 `distanceMeters`、`avgSpeedMps`。`latest.json` 同样走 tmp→fsync→rename。
 - **幂等**：同一天重导两次，CSV 与 `latest.json` 除 `generatedAt` 外逐字节一致（`lastSyncToken` 取数据时间，不取导出时刻）。
 
 ### 单元测试
@@ -123,7 +125,7 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 | 安装 | `adb install -r` 成功，包名 `com.fabian.healthbridge`，targetSdk 36 |
 | 双版本共存 | 正式版 `com.fabian.healthbridge` 与开发版 `com.fabian.healthbridge.dev` 同时安装；aapt 实测桌面名分别为 `HealthBridge`、`HealthBridge Dev`，开发版默认不排定时任务 |
 | 定时任务开关 | 开发版默认无 `ExportWorker` 作业；点开「定时任务」后出现两个作业（次日 08:30 与当日 22:45）；再点回关，`scheduleEnabled=false`、作业数归零 |
-| 授权流程 | 全新安装点「授权 HEALTH CONNECT」→ HC 原生授权页 →「全部允许」→ `dumpsys package` 9 条 health 权限 `granted=true`、flags `USER_SET` |
+| 授权流程 | 全新安装点「授权 HEALTH CONNECT」→ HC 原生授权页 →「全部允许」→ `dumpsys package` 12 条 health 权限 `granted=true`、flags `USER_SET` |
 | 读取 | 当日 CSV 数百数据行；步数与 HC 页面一致；睡眠两段合计约 7 小时；心率落在正常区间 |
 | 缺项 | `missing` 中列出当日没有的指标（如 `weight`、`body_fat`），其余照常导出 |
 | 原子写 | 导出后目录里无残留 `.tmp`，CSV 与 `latest.json` 完整可读 |
@@ -133,6 +135,9 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 | 周期任务 | `dumpsys jobscheduler` 两个 `ExportWorker` 作业，与设置时间一致 |
 | 导出时间可改 | 界面上改时间并保存，`shared_prefs` 写入分钟数，两个 Job 的 `TIME` 随之变化 |
 | 目录与回填 | `/sdcard/Documents/HealthBridge/` 生成按日 CSV + `latest.json`，日志显示回填天数 |
+| 步数历史 | 首次导出把 HC 的步数聚合按天补进 CSV（`steps_total`）；30 天窗口外的日期没有该行 |
+| 距离/速度/血氧/分期 | 新增三类权限；血氧与速度逐样本写 CSV，睡眠分期逐段写 CSV，`latest.json` 只留按类型汇总；单日 CSV 可能到 100–200 KB |
+| v8 修正 | 运动平均速度按秒计算（m/s），不再出现 2000+ m/s 的错值；`latest.json` 睡眠分期汇总后约 1 KB |
 | 增量 | 第二次导出只写有变化的日期；`md5sum` 对比其余 CSV 不变，仅 `latest.json` 因 `generatedAt` 变化 |
 | 去重 | 回填区间个别日期曾出现重复行；按 `metadata.id` + 内容去重后复检 `no dupes` |
 | 首启引导 | 首次启动弹出，三条 MIUI 设置 + 「知道了」，点后 `first_run_guide_done=true` |
@@ -147,3 +152,4 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 - 9.4/9.5 待手机重启与 24 小时观察；「连续 24 小时每小时都有输出」「重启后 1 小时内」与「每天两次」的口径冲突，待需求方统一。
 - `latest.json` 保留全量结构（含 `lastSyncToken`/`lastExportAt`/`recordCount` 等状态字段），不是只留三字段。
 - 主界面目前是六行（授权、立即导出、上次导出、导出时间、定时任务、最近任务隐藏），比最初设计的三元素多三行，待需求同步；「后台列表」按确认指**最近任务（Recents）**，不含 MIUI 后台运行管理列表。
+- 距离、速度、血氧、睡眠分期、运动距离/配速、`steps_total`、`total_calories` 与原字段清单相比是追加项，形态由需求方追加确认；字段表本身未改。

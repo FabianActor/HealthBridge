@@ -22,7 +22,7 @@
     <string name="need_all_files_access">需要「所有文件访问」权限才能写入 Documents/HealthBridge</string>
 
     <string name="rationale_title">HealthBridge 如何使用健康数据</string>
-    <string name="rationale_message">HealthBridge 只读取 Health Connect 里的睡眠、步数、心率、静息心率、活动热量、运动、体重、体脂数据，拼成当天 CSV 和 latest.json 写到手机本地 Documents/HealthBridge/，供外部应用读取。\n\n不联网、不上传、不写入 Health Connect，只读不写。</string>
+    <string name="rationale_message">HealthBridge 只读取 Health Connect 里的睡眠、步数、心率、静息心率、活动热量、运动、体重、体脂数据，拼成当天 CSV 和 latest.json 写到手机本地 Documents/HealthBridge/，供 Today 助手读取。\n\n不联网、不上传、不写入 Health Connect，只读不写。</string>
     <string name="rationale_ok">知道了</string>
     <string name="guide_battery_ok">省电策略：已放行（无限制）</string>
     <string name="guide_battery_not">省电策略：未放行，请按上面第 1 条改成「无限制」</string>
@@ -44,4 +44,6 @@
     <string name="hide_state_off">关</string>
     <string name="hide_recents_on">已开启：多任务列表里看不到本应用，从桌面图标重新进入</string>
     <string name="hide_recents_off">已关闭：多任务列表恢复正常</string>
+
+    <string name="health_app_tip">如果数据不全，请确认手机上的健康软件（如 OPPO 健康、小米运动健康）已在 Health Connect 里开启数据授权。</string>
 </resources>
