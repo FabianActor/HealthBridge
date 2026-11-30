@@ -19,6 +19,10 @@ class ExportWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext
 
+        if (!ExportStore.isScheduleEnabled(app)) {
+            return Result.success() // 用户暂停了定时任务
+        }
+
         if (HealthConnectClient.getSdkStatus(app) != HealthConnectClient.SDK_AVAILABLE) {
             return Result.success() // 3.5：不可用就停，不重试
         }

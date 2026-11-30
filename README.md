@@ -29,10 +29,10 @@ sdk.dir=<你的 Android SDK 路径>
 
 ```powershell
 cd <仓库目录>
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleDebug :app:assembleDev
 ```
 
-产物：`app\build\outputs\apk\debug\app-debug.apk`。
+产物：`app\build\outputs\apk\debug\app-debug.apk`（正式版）、`app\build\outputs\apk\dev\app-dev.apk`（开发版，包名 `.dev`、桌面名 `HealthBridge Dev`，可与正式版共存）。
 
 ### 与默认工程不同的两处取舍
 
@@ -46,6 +46,7 @@ adb mdns services                        # 无线调试端口每次开都变，�
 adb connect <ip>:<port>
 adb devices
 adb install -r 'app\build\outputs\apk\debug\app-debug.apk'
+adb install -r 'app\build\outputs\apk\dev\app-dev.apk'   # 开发版，可与正式版共存
 adb shell am start -n com.fabian.healthbridge/.MainActivity
 adb shell ls -l /sdcard/Documents/HealthBridge/
 ```
@@ -85,6 +86,7 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 - **`lastSyncToken`**：本次写入的数据里时间最晚的那条记录的开始/结束时刻，ISO8601 带时区（如 `2026-11-29T06:32:00+08:00`）；当天没有任何记录时为 `null`。取数据时间而不是导出时刻，是为了「同一天重导两次除 `generatedAt` 外逐字节一致」。
 - **落盘**：`lastSyncToken`、`lastSyncDate`、`lastExportAt` 存 SharedPreferences（`ExportStore`），主界面「上次导出」直接读它。
 - **周期任务**：两个 `PeriodicWorkRequest`，默认每天 **08:30** 与 **22:45** 各跑一次，唯一名 `healthbridge.export.morning` / `.evening`。首次延迟用 `ExportScheduler.delayUntil` 对齐到下一个时间点；`ExportStore` 记录已排程的时间签名，用户改时间后只重排一次，不会每次启动都重置。`ExportWorker` 在 HC 不可用 / 无读取权限 / 无所有文件访问权限时安静跳过。
+- **定时任务开关**：主界面「定时任务：开/关（点击切换）」。关掉时 `ExportScheduler.cancelAll` 取消两条周期任务，`ExportStore` 落 `scheduleEnabled=false`，Worker 入口也会再判一次；立即导出不受影响。开发版（`IS_DEV=true`）默认关，方便和正式版共用一个输出目录时手动控制谁在跑。
 - **回填**：`HealthExporter.export` 首次跑从 2018 起逐年探测 HC 最早有步数的那天，再按月读取全部历史，每天一份 CSV；实测回填 30 多天，约 3 秒。
 - **增量**：之后每次从 `lastSyncToken` 减 1 天开始读，找出有记录的日期，整日重读重建；今天无论有没有数据都写一份。
 - **`latest.json`**：字段与顺序固定为 `schemaVersion`、`generatedAt`、`date`、`lastSyncToken`、`recordCount`、`missing`、`sleep`、`steps`、`heartRate`、`restingHeartRate`、`activeCalories`、`exercises`、`weightKg`、`bodyFatPercent`，由 `LatestJson` 手写拼接（不依赖 `org.json`，保证 JVM 单测可跑、字节稳定）。缺失项置 `null` 并写进 `missing`，元素用 metric 名（如 `steps_total`、`heart_rate_avg`、`exercise_type`）。`sleep` 无数据整体为 `null`，有数据时 `{"totalMinutes":…,"sessions":[…]}`。`latest.json` 同样走 tmp→fsync→rename。
@@ -100,11 +102,13 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 
 ## 6. 界面说明
 
-只做一个 Activity，从上到下是：授权按钮、立即导出按钮、上次导出行（`上次导出：2026-11-29 12:30:00，42 条`）、导出时间行（`导出时间：08:30 与 22:45（点击修改）`，点开是两个 24 小时时间选择器，保存后立即重排周期任务）、最近任务隐藏开关（`最近任务中隐藏：关（点击切换）`，默认关）。
+只做一个 Activity，从上到下是：授权按钮、立即导出按钮、上次导出行（`上次导出：2026-11-29 12:30:00，42 条`）、导出时间行（`导出时间：08:30 与 22:45（点击修改）`，点开是两个 24 小时时间选择器，保存后立即重排周期任务）、定时任务开关（`定时任务：开（点击切换）`）、最近任务隐藏开关（`最近任务中隐藏：关（点击切换）`，默认关）。
 
 **数据用途说明**：HC 授权页和系统权限页会通过上面两个 intent 拉起本应用，此时弹一屏「HealthBridge 如何使用健康数据」，说明只读、写本地、不联网，点「知道了」关闭。主界面不会因为从这个入口进来而弹引导。
 
 **首启引导**：第一次启动弹一屏文案，讲 MIUI 的省电策略、自启动、后台运行管理三处设置，用户点「知道了」后不再出现（flag 存 SharedPreferences）。所有机型都弹：文案对别的品牌同样适用，只是不点名的措辞。
+
+**定时任务开关**：点一下切换开/关，状态存 `SharedPreferences("healthbridge.export")` 的 `scheduleEnabled`，默认开（开发版默认关）。关掉只取消两条周期任务，立即导出仍可用。
 
 **最近任务隐藏**：点一下切换开/关，状态存 `SharedPreferences("healthbridge.ui")` 的 `hide_from_recents`，默认关。开启时用 `ActivityManager.AppTask#setExcludeFromRecents(true)` 把当前任务从**最近任务（Recents）**里排除，关掉立即恢复；切换后下次启动由 `onResume` 重新应用。范围只到 Recents：MIUI 的「后台运行管理」是系统设置页，App 没有 API 可自我隐藏，仍靠首启引导让用户自己关。
 
@@ -117,6 +121,8 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 | 项 | 结果 |
 | --- | --- |
 | 安装 | `adb install -r` 成功，包名 `com.fabian.healthbridge`，targetSdk 36 |
+| 双版本共存 | 正式版 `com.fabian.healthbridge` 与开发版 `com.fabian.healthbridge.dev` 同时安装；aapt 实测桌面名分别为 `HealthBridge`、`HealthBridge Dev`，开发版默认不排定时任务 |
+| 定时任务开关 | 开发版默认无 `ExportWorker` 作业；点开「定时任务」后出现两个作业（次日 08:30 与当日 22:45）；再点回关，`scheduleEnabled=false`、作业数归零 |
 | 授权流程 | 全新安装点「授权 HEALTH CONNECT」→ HC 原生授权页 →「全部允许」→ `dumpsys package` 9 条 health 权限 `granted=true`、flags `USER_SET` |
 | 读取 | 当日 CSV 数百数据行；步数与 HC 页面一致；睡眠两段合计约 7 小时；心率落在正常区间 |
 | 缺项 | `missing` 中列出当日没有的指标（如 `weight`、`body_fat`），其余照常导出 |
@@ -140,4 +146,4 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 - 「所有文件访问」权限缺失时，当前实现是 Toast + 跳系统设置页（临时口径，最终界面口径未确认）。
 - 9.4/9.5 待手机重启与 24 小时观察；「连续 24 小时每小时都有输出」「重启后 1 小时内」与「每天两次」的口径冲突，待需求方统一。
 - `latest.json` 保留全量结构（含 `lastSyncToken`/`lastExportAt`/`recordCount` 等状态字段），不是只留三字段。
-- 主界面目前是五行（授权、立即导出、上次导出、导出时间、最近任务隐藏），比最初设计的三元素多两行，待需求同步；「后台列表」按确认指**最近任务（Recents）**，不含 MIUI 后台运行管理列表。
+- 主界面目前是六行（授权、立即导出、上次导出、导出时间、定时任务、最近任务隐藏），比最初设计的三元素多三行，待需求同步；「后台列表」按确认指**最近任务（Recents）**，不含 MIUI 后台运行管理列表。

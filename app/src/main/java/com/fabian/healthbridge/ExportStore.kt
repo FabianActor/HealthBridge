@@ -19,6 +19,7 @@ object ExportStore {
     private const val KEY_MORNING = "exportMorningMinute"
     private const val KEY_EVENING = "exportEveningMinute"
     private const val KEY_APPLIED = "exportTimesApplied"
+    private const val KEY_SCHEDULE_ENABLED = "scheduleEnabled"
 
     data class Snapshot(
         val lastSyncToken: String?,
@@ -85,8 +86,16 @@ object ExportStore {
     /** 已排进 WorkManager 的那组时间签名；与当前设置不同就重排。 */
     fun appliedSchedule(context: Context): String? = prefs(context).getString(KEY_APPLIED, null)
 
-    fun setAppliedSchedule(context: Context, signature: String) {
+    fun setAppliedSchedule(context: Context, signature: String?) {
         prefs(context).edit().putString(KEY_APPLIED, signature).apply()
+    }
+
+    /** 定时任务总开关；dev 版默认关，避免和正式版同时写同一个目录。 */
+    fun isScheduleEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SCHEDULE_ENABLED, !BuildConfig.IS_DEV)
+
+    fun setScheduleEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SCHEDULE_ENABLED, enabled).apply()
     }
 
     fun scheduleSignature(morning: LocalTime, evening: LocalTime): String =

@@ -29,6 +29,10 @@ object ExportScheduler {
             LEGACY_NAMES.forEach { workManager.cancelUniqueWork(it) }
             legacyCleared = true
         }
+        if (!ExportStore.isScheduleEnabled(context)) {
+            cancelAll(workManager)
+            return
+        }
         val morning = ExportStore.morningTime(context)
         val evening = ExportStore.eveningTime(context)
         val signature = ExportStore.scheduleSignature(morning, evening)
@@ -39,7 +43,24 @@ object ExportScheduler {
     /** 用户在设置里改了时间：先落盘，再重排两个任务。 */
     fun applyTimes(context: Context, morning: LocalTime, evening: LocalTime) {
         ExportStore.saveTimes(context, morning, evening)
-        schedule(context, morning, evening)
+        if (ExportStore.isScheduleEnabled(context)) schedule(context, morning, evening)
+    }
+
+    /** 定时任务总开关：关掉就取消两条周期任务（立即导出仍可用），打开后按当前时间重排。 */
+    fun setEnabled(context: Context, enabled: Boolean) {
+        ExportStore.setScheduleEnabled(context, enabled)
+        val workManager = WorkManager.getInstance(context)
+        if (enabled) {
+            ExportStore.setAppliedSchedule(context, null)
+            ensurePeriodic(context)
+        } else {
+            cancelAll(workManager)
+        }
+    }
+
+    private fun cancelAll(workManager: WorkManager) {
+        workManager.cancelUniqueWork(MORNING_NAME)
+        workManager.cancelUniqueWork(EVENING_NAME)
     }
 
     private fun schedule(context: Context, morning: LocalTime, evening: LocalTime) {

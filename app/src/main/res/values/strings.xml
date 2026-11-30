@@ -34,6 +34,11 @@
     <string name="schedule_cancel">取消</string>
     <string name="schedule_saved">已保存，下一次导出按新时间</string>
     <string name="schedule_same_time">早、晚两个时间不能相同</string>
+    <string name="schedule_toggle_label">定时任务：%1$s（点击切换）</string>
+    <string name="schedule_state_on">开</string>
+    <string name="schedule_state_off">关</string>
+    <string name="schedule_paused">已暂停定时导出，立即导出仍可用</string>
+    <string name="schedule_resumed">已恢复定时导出</string>
     <string name="hide_recents_label">最近任务中隐藏：%1$s（点击切换）</string>
     <string name="hide_state_on">开</string>
     <string name="hide_state_off">关</string>

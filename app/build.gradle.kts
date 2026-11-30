@@ -15,9 +15,23 @@ android {
         versionName = "0.1.0"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     buildTypes {
+        debug {
+            buildConfigField("boolean", "IS_DEV", "false")
+        }
+        create("dev") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            buildConfigField("boolean", "IS_DEV", "true")
+        }
         release {
             isMinifyEnabled = false
+            buildConfigField("boolean", "IS_DEV", "false")
         }
     }
 

@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var lastExportView: TextView
     private lateinit var statusView: TextView
     private lateinit var scheduleView: TextView
+    private lateinit var scheduleToggleView: TextView
     private lateinit var hideRecentsView: TextView
 
     private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -54,6 +55,8 @@ class MainActivity : ComponentActivity() {
         statusView = findViewById(R.id.tv_status)
         scheduleView = findViewById(R.id.tv_schedule)
         scheduleView.setOnClickListener { showScheduleDialog() }
+        scheduleToggleView = findViewById(R.id.tv_schedule_toggle)
+        scheduleToggleView.setOnClickListener { toggleSchedule() }
         hideRecentsView = findViewById(R.id.tv_hide_recents)
         hideRecentsView.setOnClickListener { toggleHideFromRecents() }
 
@@ -75,6 +78,7 @@ class MainActivity : ComponentActivity() {
         refreshPermissionState()
         refreshLastExport()
         renderSchedule()
+        renderScheduleToggle()
         renderHideRecents()
         maybeShowFirstRunGuide()
         showRationaleIfRequested(intent)
@@ -120,6 +124,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshLastExport()
         renderSchedule()
+        renderScheduleToggle()
         renderHideRecents()
         applyHideFromRecents()
     }
@@ -225,6 +230,26 @@ class MainActivity : ComponentActivity() {
             morning.format(timeFormat),
             evening.format(timeFormat),
         )
+    }
+
+    /** 定时任务开/关：关掉只是取消 WorkManager 的周期任务，立即导出不受影响。 */
+    private fun renderScheduleToggle() {
+        val on = ExportStore.isScheduleEnabled(this)
+        scheduleToggleView.text = getString(
+            R.string.schedule_toggle_label,
+            getString(if (on) R.string.schedule_state_on else R.string.schedule_state_off),
+        )
+    }
+
+    private fun toggleSchedule() {
+        val next = !ExportStore.isScheduleEnabled(this)
+        ExportScheduler.setEnabled(this, next)
+        renderScheduleToggle()
+        Toast.makeText(
+            this,
+            if (next) R.string.schedule_resumed else R.string.schedule_paused,
+            Toast.LENGTH_LONG,
+        ).show()
     }
 
     private fun showScheduleDialog() {

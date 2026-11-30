@@ -75,7 +75,7 @@ data class ExportOutcome(
  *   没有记录的日子不建空文件（今天除外）。
  * - 之后：从上一次 lastSyncToken 往前多看一天找受影响的日期，逐日整日重读重建，
  *   这样迟到同步的数据能补进对应日期，且整天重写天然按记录 ID 去重。
- * - 归日口径（已确认）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
+ * - 归日口径（F 已批 ③）：跨零点记录按结束时间归档；查询窗口因此向前多看 24 小时。
  */
 class HealthExporter(private val context: Context) {
 
@@ -147,7 +147,7 @@ class HealthExporter(private val context: Context) {
             latest = maxInstant(latest, day.latestInstant())
         }
 
-        // 今天必写，即使 0 行（供外部应用读取）；latest.json 只描述今天。
+        // 今天必写，即使 0 行（9.1 让 Today 一打开就有今天文件）；latest.json 只描述今天。
         val todayDay = readDay(client, today, zone, now)
         val csv = CsvWriter()
         appendCsv(csv, todayDay, zone)
