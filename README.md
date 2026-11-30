@@ -89,7 +89,7 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 - **`recordCount`**：CSV 数据行数（不含表头）。
 - **`lastSyncToken`**：本次写入的数据里时间最晚的那条记录的开始/结束时刻，ISO8601 带时区（如 `2026-11-29T06:32:00+08:00`）；当天没有任何记录时为 `null`。取数据时间而不是导出时刻，是为了「同一天重导两次除 `generatedAt` 外逐字节一致」。
 - **落盘**：`lastSyncToken`、`lastSyncDate`、`lastExportAt` 存 SharedPreferences（`ExportStore`），主界面「上次导出」直接读它。
-- **周期任务**：两个 `PeriodicWorkRequest`，默认每天 **08:30** 与 **22:45** 各跑一次，唯一名 `healthbridge.export.morning` / `.evening`。首次延迟用 `ExportScheduler.delayUntil` 对齐到下一个时间点；`ExportStore` 记录已排程的时间签名，用户改时间后只重排一次，不会每次启动都重置。`ExportWorker` 在 HC 不可用 / 无读取权限 / 无所有文件访问权限时安静跳过。
+- **周期任务**：两个 `PeriodicWorkRequest`，默认每天 **08:40** 与 **22:40** 各跑一次（Today 早读 08:45、早报 09:00，晚读 22:45、晚报 23:00），唯一名 `healthbridge.export.morning` / `.evening`。首次延迟用 `ExportScheduler.delayUntil` 对齐到下一个时间点；`ExportStore` 记录已排程的时间签名，用户改时间后只重排一次，不会每次启动都重置。`ExportWorker` 在 HC 不可用 / 无读取权限 / 无所有文件访问权限时安静跳过。
 - **定时任务开关**：主界面「定时任务：开/关（点击切换）」。关掉时 `ExportScheduler.cancelAll` 取消两条周期任务，`ExportStore` 落 `scheduleEnabled=false`，Worker 入口也会再判一次；立即导出不受影响。开发版（`IS_DEV=true`）默认关，方便和正式版共用一个输出目录时手动控制谁在跑。
 - **回填**：`HealthExporter.export` 首次跑从 2018 起逐年探测 HC 最早有步数的那天，再按月读取全部历史，每天一份 CSV；实测回填 30 多天，约 3 秒。受 HC 的 30 天读取窗口限制，能导出的最早日期取决于首次授权时间，更早的日期不会有原始记录。
 - **增量**：之后每次从 `lastSyncToken` 减 1 天开始读，找出有记录的日期，整日重读重建；今天无论有没有数据都写一份。
@@ -128,7 +128,7 @@ adb shell ls -l /sdcard/Documents/HealthBridge/
 | --- | --- |
 | 安装 | `adb install -r` 成功，包名 `com.fabian.healthbridge`，targetSdk 36 |
 | 双版本共存 | 正式版 `com.fabian.healthbridge` 与开发版 `com.fabian.healthbridge.dev` 同时安装；aapt 实测桌面名分别为 `HealthBridge`、`HealthBridge Dev`，开发版默认不排定时任务 |
-| 定时任务开关 | 开发版默认无 `ExportWorker` 作业；点开「定时任务」后出现两个作业（次日 08:30 与当日 22:45）；再点回关，`scheduleEnabled=false`、作业数归零 |
+| 定时任务开关 | 开发版默认无 `ExportWorker` 作业；点开「定时任务」后出现两个作业（次日 08:40 与当日 22:40）；再点回关，`scheduleEnabled=false`、作业数归零 |
 | 授权流程 | 全新安装点「授权 HEALTH CONNECT」→ HC 原生授权页 →「全部允许」→ `dumpsys package` 12 条 health 权限 `granted=true`、flags `USER_SET` |
 | 读取 | 当日 CSV 数百数据行；步数与 HC 页面一致；睡眠两段合计约 7 小时；心率落在正常区间 |
 | 缺项 | `missing` 中列出当日没有的指标（如 `weight`、`body_fat`），其余照常导出 |
