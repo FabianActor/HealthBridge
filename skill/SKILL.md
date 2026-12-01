@@ -3,7 +3,7 @@ name: healthbridge-health-import
 title: HealthBridge 健康数据导入
 summary: 读取手机 <导出目录>/ 的按天 CSV 与 latest.json，按固定口径合并睡眠段、计算心率低/均/高与静息心率、标注手表误判和缺失指标，每个日期写成一条 health/healthbridge-daily-YYYY-MM-DD.md；导出时间（默认 08:40、22:40）由 App 配置，不在 skill 内写死。
 description: 当需要导入或读取 HealthBridge / OPPO 健康导出的健康数据、生成手机健康日小结、补写 healthbridge-daily 记录时使用。触发词：HealthBridge、health-YYYY-MM-DD.csv、latest.json、OPPO 健康导出、健康数据导入、healthbridge-daily。
-version: 1.4.2
+version: 1.4.3
 ---
 
 # HealthBridge 健康数据导入
@@ -132,6 +132,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - 统一用 `Asia/Shanghai`。CSV 里的时间已经是设备本地时间，不做 UTC 换算。
 - 睡眠按**醒来日**归档：主睡眠通常是**前一天晚上入睡、当天早晨醒来**的那一觉；午睡、小睡也按醒来（结束）时刻归到当天，可能出现在同一天的后半天。`date` 是醒来日，`sleep_start` 的时间可能早于当天。例：`health-2026-11-30.csv` 里的主睡眠是 11-29 夜—11-30 早，不是 11-30 夜。
 - 不要把某天的睡眠挪回前一天，也不要回头重写历史文件。
+- 判断导出时是否睡到一半：如果导出文件里最后一刻仍在睡眠中（最后一笔 `sleep_end` 或 `sleep_stage` 的结束紧贴 `generatedAt`），说明导出那一刻人还在睡，这一觉只导到半截；等下一次导出再取完整，不要把它当整夜睡眠写进报告。
 - “今天”取当前 Clock 的本地日期；文件 `date` 与本地日期不一致时，以文件 `date` 为准并说明。
 - `generatedAt`、`lastSyncToken`、`sleep.sessions` 里的偏移直接引用，不换算。
 
