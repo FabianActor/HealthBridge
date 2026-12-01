@@ -3,7 +3,7 @@ name: healthbridge-health-import
 title: HealthBridge 健康数据导入
 summary: 读取手机 <导出目录>/ 的按天 CSV 与 latest.json，按固定口径合并睡眠段、计算心率低/均/高与静息心率、标注手表误判和缺失指标，每个日期写成一条 health/healthbridge-daily-YYYY-MM-DD.md；导出时间（默认 08:40、22:40）由 App 配置，不在 skill 内写死。
 description: 当需要导入或读取 HealthBridge / OPPO 健康导出的健康数据、生成手机健康日小结、补写 healthbridge-daily 记录时使用。触发词：HealthBridge、health-YYYY-MM-DD.csv、latest.json、OPPO 健康导出、健康数据导入、healthbridge-daily。
-version: 1.4.0
+version: 1.4.1
 ---
 
 # HealthBridge 健康数据导入
@@ -130,7 +130,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 ## 三、时区与日期归属
 
 - 统一用 `Asia/Shanghai`。CSV 里的时间已经是设备本地时间，不做 UTC 换算。
-- 睡眠按**醒来日**归档；跨零点的段，`date` 是醒来日，`sleep_start` 的 `time` 可能是前一天晚上。
+- 睡眠按**醒来日**归档：日志里某一天的睡眠，指**前一天晚上入睡、当天早晨醒来**的那一觉；`date` 是醒来日，`sleep_start` 的时间通常在前一天晚上。例：`health-2026-11-30.csv` 里的睡眠是 11-29 夜—11-30 早，不是 11-30 夜。
 - 不要把某天的睡眠挪回前一天，也不要回头重写历史文件。
 - “今天”取当前 Clock 的本地日期；文件 `date` 与本地日期不一致时，以文件 `date` 为准并说明。
 - `generatedAt`、`lastSyncToken`、`sleep.sessions` 里的偏移直接引用，不换算。
@@ -138,6 +138,8 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 ## 四、睡眠段合并
 
 同一份 CSV 里可能有多段睡眠，按以下顺序处理：
+
+> **日期归属**：本节合并的是「当天醒来」的睡眠。写 `YYYY-MM-DD` 日记录时，睡眠一律指该日早晨醒来的那一觉（前一晚入睡）；不要写成「当天晚上」的睡眠，也不要把次日才结束的睡眠提前算进来。
 
 1. **按 recordId 聚合**：`source` 里的 recordId 相同的一组 `sleep_start` / `sleep_end` / `sleep_duration` 是同一段。缺任一字段的段丢弃，并在日记录里注明“有 1 段睡眠字段不全，未计入”。
 2. **定段**：开始取 `sleep_start`，结束取 `sleep_end`，时长用 `sleep_duration`（v1.4 起是实际睡着分钟）；整段时长 = 结束 − 开始，两者的差是清醒；不要用起止差覆盖 `sleep_duration`。
@@ -210,7 +212,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 ## 2026-01-15 HealthBridge 导出记录
 
 - 数据源：手机 Health Connect（OPPO 健康同步），文件 <导出目录>/health-YYYY-MM-DD.csv，300 条记录，导出时间 07:05，lastSyncToken 2026-01-15T06:40:00+08:00。
-- 睡眠：23:30 入睡，07:15 醒，共 7 小时 45 分；深睡 114 分、浅睡 223 分、REM 144 分、清醒 51 分。
+- 睡眠（前一晚—当天早）：23:30 入睡，07:15 醒，共 7 小时 45 分；深睡 114 分、浅睡 223 分、REM 144 分、清醒 51 分。
 - 心率：最低 50、平均 65、最高 120，静息 55。
 - 血氧：最低 71%、平均 95%、最高 99%。
 - 步数：6000 步（当日累计）。
@@ -225,7 +227,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - **数据源**：路径写 `<导出目录>/health-YYYY-MM-DD.csv`；`N 条记录` 用 `latest.json.recordCount`，历史日用 CSV 数据行数；导出时间用 `generatedAt` 的本地 `HH:mm`。
   - 当天有 `latest.json` 且日期一致：追加 `，lastSyncToken <原值>`。
   - 历史回填：写 `，YYYY-MM-DD HH:mm 由 HealthBridge 回填导出`，时间取文件修改时间（`fs.list` 的 `modified` 转 `Asia/Shanghai`）；拿不到就写“导出时间未知”，不要编。
-- **睡眠**：按第四节；有补充段或碎片时接在句末。
+- **睡眠**：写的是前一晚入睡、当天早晨醒来这一觉，按第四节合并；有补充段或碎片时接在句末。
 - **睡眠分期**（有才写）：`深睡 X 分、浅睡 Y 分、REM Z 分、清醒 W 分`；取 CSV `sleep_stage_duration` 按类型求和，或 `latest.json.sleep.sessions[].stages`。没有分期就不写这句，不要用总时长反推。
 - **心率**：`最低 X、平均 Y、最高 Z，静息 R`；静息缺失写 `静息心率无记录`；整项缺失写 `心率：无记录`。
 - **血氧**（有才写）：`血氧：最低 X%、平均 Y%、最高 Z%`；当天用 `latest.json.oxygenSaturation`，历史日读 CSV `oxygen_saturation_min/avg/max`，只有逐样本时现算。低值只陈述数值和样本量，不做医学判断。
@@ -249,7 +251,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 ## 八、下游消费：早晚报内容偏好
 
 - 本 skill 只负责把数据整理成日记录，简报不直接读 CSV。原因是早报和晚报各自独立运行，能不能访问手机文件没有保证，所以只读健康记忆里的日小结。
-- 早报要结合日记录，读昨天和当天两份：昨天那份看昨日的活动、生命体征等，当天那份看昨晚的睡眠情况；晚报读今日记录，看今日的活动、生命体征情况等。
+- 早报要结合日记录，读昨天和当天两份：昨天那份看昨日的活动、生命体征等，当天那份看昨晚的睡眠情况（前一晚到当天早上）；晚报读今日记录，看今日的活动、生命体征情况等。
 - 导出时间必须早于对应的简报时间，默认导出 08:40 和 22:40 对应 08:45 和 22:45（简报 09:00 和 23:00）；改了导出时间，简报引用的日小结日期要跟着改。
 - 下游链路按时间顺序：**先导出，再读取（本 skill 整理日记录），最后出早晚报**。读取必须安排在导出完成之后、对应简报开始之前；手机客户端可以设置定时任务自动读取，默认导出时间下即 08:35 与 22:50 左右；本 skill 不自行创建定时任务。
 - 误判和缺失按「缺失值的写法」那节处理，简报不要重新补算，也不要拿 `latest.json` 的步数去补历史日。
