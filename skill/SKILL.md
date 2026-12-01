@@ -227,7 +227,7 @@ Today 安卓版没有声明 Health Connect 权限，读不到手表数据。Heal
 - **数据源**：路径写 `<导出目录>/health-YYYY-MM-DD.csv`；`N 条记录` 用 `latest.json.recordCount`，历史日用 CSV 数据行数；导出时间用 `generatedAt` 的本地 `HH:mm`。
   - 当天有 `latest.json` 且日期一致：追加 `，lastSyncToken <原值>`。
   - 历史回填：写 `，YYYY-MM-DD HH:mm 由 HealthBridge 回填导出`，时间取文件修改时间（`fs.list` 的 `modified` 转 `Asia/Shanghai`）；拿不到就写“导出时间未知”，不要编。
-- **睡眠**：主睡眠写前一晚入睡、当天早晨醒来那一觉；午睡、小睡同样按醒来日归到当天，接在主睡眠后面（如「另有 13:05–13:25 午睡 20 分钟」）。按第四节合并。
+- **睡眠**：主睡眠写前一晚入睡、当天早晨醒来那一觉；午睡、小睡同样按醒来日归到当天，接在主睡眠后面（如「另有 13:00–13:40 午睡 40 分钟」）。按第四节合并。
 - **睡眠分期**（有才写）：`深睡 X 分、浅睡 Y 分、REM Z 分、清醒 W 分`；取 CSV `sleep_stage_duration` 按类型求和，或 `latest.json.sleep.sessions[].stages`。没有分期就不写这句，不要用总时长反推。
 - **心率**：`最低 X、平均 Y、最高 Z，静息 R`；静息缺失写 `静息心率无记录`；整项缺失写 `心率：无记录`。
 - **血氧**（有才写）：`血氧：最低 X%、平均 Y%、最高 Z%`；当天用 `latest.json.oxygenSaturation`，历史日读 CSV `oxygen_saturation_min/avg/max`，只有逐样本时现算。低值只陈述数值和样本量，不做医学判断。
